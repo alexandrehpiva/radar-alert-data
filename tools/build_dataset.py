@@ -22,7 +22,7 @@ DEDUP_METERS = 30.0
 BRAZIL_LAT = (-33.75, 5.28)
 BRAZIL_LON = (-73.99, -34.79)
 EARTH_RADIUS_M = 6371008.8
-# Estimativa de azimute (S1b): vizinhos na mesma rodovia a ate 8 km (em km) e
+# Estimativa de azimute: vizinhos na mesma rodovia a ate 8 km (em km) e
 # com razao distancia_geodesica/diferenca_km entre 0,5 e 1,2. Diferenca minima
 # de 0,2 km evita usar o radar do sentido oposto (mesmo km, pista ao lado), cujo
 # vetor seria so ruido de coordenada.
