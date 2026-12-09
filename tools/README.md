@@ -1,0 +1,48 @@
+# tools/ — pipeline de dados (CA-09)
+
+`build_dataset.py` transforma o CSV "Dados dos Radares" da ANTT em `radars.json` + `manifest.json`. Python 3, somente biblioteca padrao.
+
+## Uso
+```
+python3 -I tools/build_dataset.py --input data/antt-radares-2026-10.csv \
+  --out-dir data/out --version 2026.12.1 [--generated-at 2026-12-09T00:00:00Z]
+python3 -I -m unittest discover -s tools/tests -v
+```
+`--generated-at` (ISO UTC `AAAA-MM-DDTHH:MM:SSZ`) e injetavel: mesma entrada + versao + generated_at => mesmo `radars.json` e mesmo sha256, byte a byte. Sem ele usa o horario atual.
+
+## Regras
+1. Leitura em ISO-8859-1, separador `;`, decimal com virgula.
+2. Mantem so `situacao = Ativo`.
+3. Descarta (e conta no stdout, nunca em silencio) linhas com coordenada ausente/invalida, fora da caixa do Brasil (lat -33.75..5.28, lon -73.99..-34.79) ou sentido desconhecido.
+4. Remove duplicatas a menos de 30 m (haversine) no mesmo `direction`; guloso sobre ordem deterministica (rodovia, km, sentido, lat, lon). Pontos proximos em sentidos diferentes sao mantidos.
+5. Ordenacao deterministica; `id` = primeiros 12 hex do SHA-256 de `lat|lon|type|direction|highway|km`.
+
+## Tipos (`type`)
+Valores reais do CSV 2026-10: `Controlador` (1028 linhas) e `Redutor` (226).
+
+| ANTT | enum | observacao |
+|---|---|---|
+| Controlador | `speed_controller` | controlador eletronico de velocidade |
+| Redutor | `speed_bump` | redutor eletronico de velocidade/lombada; a ANTT nao detalha mais — premissa, revisar se surgir dicionario oficial |
+| (qualquer outro) | `other` | contado no relatorio |
+
+O enum tambem reserva `fixed`, `section_start`, `section_end`, `traffic_light` (mapeados por regra para rotulos ainda nao vistos no CSV: "Fixo", "Radar fixo", "Inicio de trecho", "Fim de trecho", "Semaforo").
+
+## Direcao e azimute (`bearing`)
+A ANTT informa so `Crescente`, `Decrescente` ou `Crescente/Decrescente` (km). Grava-se `direction` = `increasing` | `decreasing` | `both` (o ultimo, extensao do pedido original, cobre 193 linhas reais). O `bearing` (graus 0-360, 0 = norte, sentido horario; 1 casa decimal) e **estimado** a partir da geometria da propria rodovia (slice S1b), nunca inventado:
+
+1. Agrupa os radares por **(rodovia, uf, concessionaria, tipo_de_pista)** e ordena por km. Decisao: o campo `rodovia` nao e confiavel sozinho. No CSV ele vem como `BR-101`, mas tambem `092`, `151`, `182` (rodovias estaduais, sem prefixo — nao e truncamento do pipeline, ja e assim na ANTT), nomes como `Contorno de Florianopolis` / `Acesso BR-277`, e o mesmo `BR-101`, `BR-116`, `BR-153`, `BR-163` etc. aparece em ate 6 UFs, cada trecho com sua concessionaria e seu proprio marco zero de km. Misturar grupos geraria vizinhos de rodovias diferentes. `Marginal` x `Principal` tambem separa (pista paralela, mesmo km). `uf`, `concessionaria` e `tipo_de_pista` sao usados so internamente: `radars.json` nao ganha campos (formato e `id` inalterados).
+2. Vizinhos = radares do mesmo grupo (qualquer sentido, inclusive `both`) com km anterior/posterior mais proximo e diferenca de km >= 0,2 (evita usar o radar do sentido oposto no mesmo km, cujo vetor seria ruido de coordenada).
+3. Vizinho so vale se a diferenca de km e <= 8 km **e** a razao distancia_geodesica / diferenca_km esta entre 0,5 e 1,2 (km coerente com o chao).
+4. Azimute do sentido de km crescente = vetor vizinho_anterior -> vizinho_posterior; com um so lado valido, radar -> vizinho. `decreasing` soma 180 graus. `both` ou sem vizinho valido => `null` (o app deve tratar `bearing` nulo).
+
+Resultado no CSV 2026-10 (1.159 radares gravados): **730 com bearing estimado, 429 null** — 181 `both` (sem sentido unico, por regra), 201 sem vizinho valido a ate 8 km, 47 com razao geodesica incoerente (nenhum sem km). Dos 978 direcionais, 730 (74,6%) ganharam bearing. O stdout do script imprime essas contagens.
+
+## Esquema do `radars.json`
+Lista de `{id, lat, lon, type, direction, bearing, limit_light, limit_heavy, source, highway, km}`; `limit_*` em km/h (null se ausente); `source` = `antt`; `km` em quilometros (3 casas). JSON compacto UTF-8 com `\n` final.
+
+## `manifest.json`
+`{version, sha256 (do radars.json), generated_at, count, sources:[{name, license, url}]}`.
+
+## Licenca e atribuicao
+Fonte: ANTT — Dados dos Radares, licenca Creative Commons Attribution (CC BY). A atribuicao ("Dados: ANTT - Agencia Nacional de Transportes Terrestres, CC BY") deve aparecer na tela "Sobre" do app (CA-10). Dados abertos apenas; proibido usar bases proprietarias (ADR 0003).

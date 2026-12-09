@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Pipeline de dados do Radar Alert (CA-09).
+
+Le o CSV "Dados dos Radares" da ANTT (ISO-8859-1, ';', decimal com virgula) e
+gera radars.json + manifest.json de forma deterministica. Somente stdlib.
+Uso: python3 -I tools/build_dataset.py --input CSV --out-dir DIR --version X.Y.Z
+"""
+import argparse
+import csv
+import hashlib
+import json
+import math
+import os
+import re
+import sys
+import unicodedata
+from datetime import datetime, timezone
+
+ENCODING = "iso-8859-1"
+DEDUP_METERS = 30.0
+# Caixa delimitadora do Brasil (inclui ilhas oceanicas proximas ao continente).
+BRAZIL_LAT = (-33.75, 5.28)
+BRAZIL_LON = (-73.99, -34.79)
+EARTH_RADIUS_M = 6371008.8
+# Estimativa de azimute (S1b): vizinhos na mesma rodovia a ate 8 km (em km) e
+# com razao distancia_geodesica/diferenca_km entre 0,5 e 1,2. Diferenca minima
+# de 0,2 km evita usar o radar do sentido oposto (mesmo km, pista ao lado), cujo
+# vetor seria so ruido de coordenada.
+BEARING_MAX_KM_GAP = 8.0
+BEARING_MIN_KM_GAP = 0.2
+BEARING_RATIO = (0.5, 1.2)
+
+SOURCE = {
+    "name": "ANTT - Dados dos Radares",
+    "license": "CC BY",
+    "url": "https://dados.antt.gov.br/dataset/radar",
+}
+
+# Regra explicita de mapeamento do campo tipo_de_radar (valores reais no CSV de
+# 2026-10: "Controlador" e "Redutor"). Chaves normalizadas (sem acento, minusculas).
+#  - controlador -> speed_controller: controlador eletronico de velocidade
+#  - redutor     -> speed_bump: redutor eletronico de velocidade (lombada
+#                   eletronica); a ANTT nao detalha mais que isso (premissa
+#                   documentada no README).
+# Valores desconhecidos viram "other" e sao contados no relatorio.
+TYPE_RULES = {
+    "controlador": "speed_controller",
+    "redutor": "speed_bump",
+    "fixo": "fixed",
+    "radar fixo": "fixed",
+    "inicio de trecho": "section_start",
+    "fim de trecho": "section_end",
+    "semaforo": "traffic_light",
+}
+TYPES = ("fixed", "speed_controller", "section_start", "section_end",
+         "traffic_light", "speed_bump", "other")
+DIRECTIONS = {"crescente": "increasing", "decrescente": "decreasing",
+              "crescente/decrescente": "both"}
+
+REQUIRED_COLUMNS = ("tipo_de_radar", "rodovia", "km_m", "sentido", "situacao",
+                    "latitude", "longitude", "velocidade_leve", "velocidade_pesado")
+
+
+def norm(text):
+    text = unicodedata.normalize("NFKD", (text or "").strip())
+    return "".join(c for c in text if not unicodedata.combining(c)).casefold()
+
+
+def parse_decimal(text):
+    """Converte '-21,713412' em float; None se vazio/invalido/nao finito."""
+    text = (text or "").strip().replace(",", ".")
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def parse_limit(text):
+    value = parse_decimal(text)
+    if value is None or value <= 0:
+        return None
+    return int(round(value))
+
+
+def in_brazil(lat, lon):
+    return BRAZIL_LAT[0] <= lat <= BRAZIL_LAT[1] and BRAZIL_LON[0] <= lon <= BRAZIL_LON[1]
+
+
+def haversine_m(lat1, lon1, lat2, lon2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
+
+
+def initial_bearing_deg(lat1, lon1, lat2, lon2):
+    """Azimute inicial (graus, 0=norte, sentido horario) de ponto 1 para ponto 2."""
+    p1, p2, dl = math.radians(lat1), math.radians(lat2), math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return math.degrees(math.atan2(y, x)) % 360.0
+
+
+def road_key(radar):
+    """Chave da rodovia: o campo `rodovia` da ANTT e ambiguo (ver README), entao
+    agrupa por (rodovia, uf, concessionaria, tipo_de_pista)."""
+    return (radar["highway"], radar["_uf"], radar["_conc"], radar["_pista"])
+
+
+def _side_vector(radar, other):
+    """'ok' se a razao geodesica/diferenca_km do vizinho e coerente; senao 'incoherent'."""
+    gap = abs(other["km"] - radar["km"])
+    dist_km = haversine_m(radar["lat"], radar["lon"], other["lat"], other["lon"]) / 1000.0
+    if BEARING_RATIO[0] <= dist_km / gap <= BEARING_RATIO[1]:
+        return "ok"
+    return "incoherent"
+
+
+def estimate_bearings(radars, stats):
+    """Preenche `bearing` (sentido fiscalizado) onde ha evidencia; senao None.
+
+    Azimute do sentido de km CRESCENTE = vetor entre o vizinho de km imediatamente
+    anterior e o de km imediatamente posterior (ou radar->vizinho se so ha um
+    lado); `decreasing` soma 180. `both` e km ausente ficam null.
+    """
+    groups = {}
+    for r in radars:
+        if r["km"] is not None:
+            groups.setdefault(road_key(r), []).append(r)
+    for g in groups.values():
+        g.sort(key=lambda r: (r["km"], r["lat"], r["lon"], r["direction"], r["type"]))
+    reasons = {"both_direction": 0, "no_km": 0, "no_neighbor_within_8km": 0,
+               "incoherent_geodesic_ratio": 0}
+    estimated = 0
+    for r in radars:
+        r["bearing"] = None
+        if r["direction"] == "both":
+            reasons["both_direction"] += 1
+            continue
+        if r["km"] is None:
+            reasons["no_km"] += 1
+            continue
+        group = groups[road_key(r)]
+        idx = group.index(r)
+        prev = next((o for o in reversed(group[:idx])
+                     if r["km"] - o["km"] >= BEARING_MIN_KM_GAP), None)
+        nxt = next((o for o in group[idx + 1:]
+                    if o["km"] - r["km"] >= BEARING_MIN_KM_GAP), None)
+        sides, saw_incoherent = {}, False
+        for name, o in (("prev", prev), ("next", nxt)):
+            if o is None or abs(o["km"] - r["km"]) > BEARING_MAX_KM_GAP:
+                continue
+            if _side_vector(r, o) == "ok":
+                sides[name] = o
+            else:
+                saw_incoherent = True
+        if "prev" in sides and "next" in sides:
+            a, b = sides["prev"], sides["next"]
+        elif "next" in sides:
+            a, b = r, sides["next"]
+        elif "prev" in sides:
+            a, b = sides["prev"], r
+        else:
+            reasons["incoherent_geodesic_ratio" if saw_incoherent
+                    else "no_neighbor_within_8km"] += 1
+            continue
+        value = initial_bearing_deg(a["lat"], a["lon"], b["lat"], b["lon"])
+        if r["direction"] == "decreasing":
+            value += 180.0
+        r["bearing"] = round(value % 360.0, 1) % 360.0
+        estimated += 1
+    stats["bearing_estimated"] = estimated
+    stats["bearing_null_reasons"] = reasons
+    stats["bearing_null_total"] = sum(reasons.values())
+
+
+def map_type(raw):
+    return TYPE_RULES.get(norm(raw), "other")
+
+
+def make_id(radar):
+    key = "|".join(str(radar[k]) for k in
+                   ("lat", "lon", "type", "direction", "highway", "km"))
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
+def read_rows(path):
+    with open(path, "r", encoding=ENCODING, newline="") as fh:
+        reader = csv.DictReader(fh, delimiter=";")
+        missing = [c for c in REQUIRED_COLUMNS if c not in (reader.fieldnames or [])]
+        if missing:
+            raise ValueError("colunas ausentes no CSV: " + ", ".join(missing))
+        return list(reader)
+
+
+def dedup(radars, meters=DEDUP_METERS):
+    """Remove pontos a < meters do ja mantido, no mesmo sentido (guloso, ordem ja deterministica)."""
+    kept, by_dir, dropped = [], {}, 0
+    for r in radars:
+        group = by_dir.setdefault(r["direction"], [])
+        if any(haversine_m(r["lat"], r["lon"], k["lat"], k["lon"]) < meters for k in group):
+            dropped += 1
+            continue
+        group.append(r)
+        kept.append(r)
+    return kept, dropped
+
+
+def build(rows):
+    """Retorna (radars, stats). Nada e descartado sem ser contado."""
+    stats = {"total_rows": len(rows), "discarded_inactive": 0,
+             "discarded_invalid_coordinates": 0, "discarded_out_of_brazil": 0,
+             "discarded_unknown_direction": 0, "discarded_duplicates": 0,
+             "type_other": 0, "type_counts": {}, "raw_types": {}}
+    radars = []
+    for row in rows:
+        if norm(row.get("situacao")) != "ativo":
+            stats["discarded_inactive"] += 1
+            continue
+        lat, lon = parse_decimal(row.get("latitude")), parse_decimal(row.get("longitude"))
+        if lat is None or lon is None:
+            stats["discarded_invalid_coordinates"] += 1
+            continue
+        if not in_brazil(lat, lon):
+            stats["discarded_out_of_brazil"] += 1
+            continue
+        direction = DIRECTIONS.get(norm(row.get("sentido")))
+        if direction is None:
+            stats["discarded_unknown_direction"] += 1
+            continue
+        raw_type = (row.get("tipo_de_radar") or "").strip()
+        stats["raw_types"][raw_type] = stats["raw_types"].get(raw_type, 0) + 1
+        rtype = map_type(raw_type)
+        if rtype == "other":
+            stats["type_other"] += 1
+        km = parse_decimal(row.get("km_m"))
+        radar = {
+            "lat": round(lat, 6), "lon": round(lon, 6), "type": rtype,
+            "direction": direction, "bearing": None,
+            "limit_light": parse_limit(row.get("velocidade_leve")),
+            "limit_heavy": parse_limit(row.get("velocidade_pesado")),
+            "source": "antt", "highway": (row.get("rodovia") or "").strip(),
+            "km": None if km is None else round(km, 3),
+            "_uf": (row.get("uf") or "").strip(),
+            "_conc": (row.get("concessionaria") or "").strip(),
+            "_pista": (row.get("tipo_de_pista") or "").strip(),
+        }
+        radars.append(radar)
+    radars.sort(key=lambda r: (r["highway"], -1 if r["km"] is None else r["km"],
+                               r["direction"], r["lat"], r["lon"], r["type"],
+                               -1 if r["limit_light"] is None else r["limit_light"],
+                               -1 if r["limit_heavy"] is None else r["limit_heavy"]))
+    radars, stats["discarded_duplicates"] = dedup(radars)
+    estimate_bearings(radars, stats)
+    out = []
+    for r in radars:
+        item = {"id": make_id(r)}
+        item.update({k: v for k, v in r.items() if not k.startswith("_")})
+        out.append(item)
+    ids = [r["id"] for r in out]
+    if len(ids) != len(set(ids)):
+        raise ValueError("colisao de id estavel entre radares distintos")
+    for r in out:
+        stats["type_counts"][r["type"]] = stats["type_counts"].get(r["type"], 0) + 1
+    stats["count"] = len(out)
+    return out, stats
+
+
+def serialize(radars):
+    return (json.dumps(radars, ensure_ascii=False, separators=(",", ":"),
+                       sort_keys=False) + "\n").encode("utf-8")
+
+
+def write_outputs(radars, out_dir, version, generated_at):
+    os.makedirs(out_dir, exist_ok=True)
+    payload = serialize(radars)
+    manifest = {
+        "version": version,
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "generated_at": generated_at,
+        "count": len(radars),
+        "sources": [SOURCE],
+    }
+    with open(os.path.join(out_dir, "radars.json"), "wb") as fh:
+        fh.write(payload)
+    with open(os.path.join(out_dir, "manifest.json"), "wb") as fh:
+        fh.write((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    return manifest
+
+
+def utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def report(stats, manifest):
+    lines = ["linhas lidas: %d" % stats["total_rows"],
+             "tipos originais: " + json.dumps(stats["raw_types"], ensure_ascii=False, sort_keys=True),
+             "descartadas (inativo): %d" % stats["discarded_inactive"],
+             "descartadas (coordenada ausente/invalida): %d" % stats["discarded_invalid_coordinates"],
+             "descartadas (fora do Brasil): %d" % stats["discarded_out_of_brazil"],
+             "descartadas (sentido desconhecido): %d" % stats["discarded_unknown_direction"],
+             "descartadas (duplicata < %d m, mesmo sentido): %d" % (DEDUP_METERS, stats["discarded_duplicates"]),
+             "tipos mapeados: " + json.dumps(stats["type_counts"], sort_keys=True),
+             "tipos nao reconhecidos (viraram other): %d" % stats["type_other"],
+             "radares gravados: %d" % stats["count"],
+             "bearing estimado: %d | bearing null: %d" % (stats["bearing_estimated"], stats["bearing_null_total"]),
+             "motivos dos null: " + json.dumps(stats["bearing_null_reasons"], sort_keys=True),
+             "versao: %s sha256: %s" % (manifest["version"], manifest["sha256"])]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Gera radars.json e manifest.json a partir do CSV da ANTT.")
+    ap.add_argument("--input", required=True)
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--generated-at", default=None,
+                    help="ISO UTC (ex.: 2026-12-09T00:00:00Z); padrao: agora")
+    args = ap.parse_args(argv)
+    if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
+        ap.error("--version deve ser X.Y.Z")
+    generated_at = args.generated_at or utc_now()
+    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", generated_at):
+        ap.error("--generated-at deve ser ISO UTC no formato AAAA-MM-DDTHH:MM:SSZ")
+    radars, stats = build(read_rows(args.input))
+    manifest = write_outputs(radars, args.out_dir, args.version, generated_at)
+    print(report(stats, manifest))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
