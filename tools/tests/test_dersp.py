@@ -78,7 +78,7 @@ class ConvertTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in r.items() if k != "id"},
                          {"lat": -22.910293, "lon": -46.546438, "type": "fixed", "direction": "both",
                           "bearing": None, "limit_light": None, "limit_heavy": None, "source": "dersp",
-                          "highway": "SP 008", "km": 96.86, "_single": False})
+                          "highway": "SP 008", "km": 96.86, "uf": "SP", "_single": False})
         self.assertRegex(r["id"], r"^dersp-[0-9a-f]{10}$")
 
     def test_given_type_prefixes_when_classify_then_controller_fixed_reducer_speed_bump(self):

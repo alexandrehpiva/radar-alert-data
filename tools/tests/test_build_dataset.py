@@ -20,8 +20,8 @@ HEADER = ("concessionaria;ano_do_pnv_snv;tipo_de_radar;rodovia;uf;km_m;Municipio
 
 def line(tipo="Controlador", rodovia="BR-101", km="58,805", municipio="Campos",
          sentido="Crescente", situacao="Ativo", lat="-21,713412", lon="-41,308561",
-         leve="60", pesado="80"):
-    return ";".join(["CONC", "2019", tipo, rodovia, "RJ", km, municipio, "Principal",
+         leve="60", pesado="80", uf="RJ"):
+    return ";".join(["CONC", "2019", tipo, rodovia, uf, km, municipio, "Principal",
                      sentido, situacao, "", lat, lon, leve, pesado])
 
 
@@ -115,7 +115,8 @@ class BuildTest(unittest.TestCase):
         a, _ = self.run_build([line()])
         b, _ = self.run_build([line(municipio="Outro nome")])
         self.assertEqual(list(a[0]), ["id", "lat", "lon", "type", "direction", "bearing",
-                                      "limit_light", "limit_heavy", "source", "highway", "km"])
+                                      "limit_light", "limit_heavy", "source", "highway", "km",
+                                      "uf", "confidence", "bearing_source"])
         self.assertEqual(a[0]["id"], b[0]["id"])
         self.assertEqual(len(a[0]["id"]), 12)
 

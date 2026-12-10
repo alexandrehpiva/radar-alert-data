@@ -117,7 +117,8 @@ class BearingTest(unittest.TestCase):
     def test_output_keeps_field_format_without_internal_keys(self):
         radars, _ = build_lines(road("ns", [10, 12]))
         self.assertEqual(list(radars[0]), ["id", "lat", "lon", "type", "direction", "bearing",
-                                           "limit_light", "limit_heavy", "source", "highway", "km"])
+                                           "limit_light", "limit_heavy", "source", "highway", "km",
+                                           "uf", "confidence", "bearing_source"])
         self.assertTrue(0.0 <= radars[0]["bearing"] < 360.0)
 
     def test_id_does_not_depend_on_bearing(self):

@@ -123,7 +123,7 @@ def convert(rows, in_brazil, stats):
             "lat": round(lat, 6), "lon": round(lon, 6), "type": rtype,
             "direction": "both", "bearing": None,
             "limit_light": light, "limit_heavy": heavy,
-            "source": "cetsp", "highway": None, "km": None,
+            "source": "cetsp", "highway": None, "km": None, "uf": "SP",
             "_single": single,
         })
     return radars

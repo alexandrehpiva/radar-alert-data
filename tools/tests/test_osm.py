@@ -179,7 +179,8 @@ class ConvertTest(unittest.TestCase):
         radars, _ = convert([node(9001, -23.0, -47.0)])
         antt, _ = bd.build([])
         self.assertEqual(list(radars[0]), ["id", "lat", "lon", "type", "direction", "bearing",
-                                           "limit_light", "limit_heavy", "source", "highway", "km"])
+                                           "limit_light", "limit_heavy", "source", "highway", "km",
+                                           "uf", "bearing_source"])
         self.assertEqual(antt, [])
 
 

@@ -193,12 +193,15 @@ def convert(elements, in_brazil, stats):
             continue
         ways = index.ways_by_node.get(node_id, [])
         bearing, way_limit, highway, single_way_bearing = road_context(ways)
+        bearing_source = None
         if bearing is not None:
             stats["osm_bearing_from_oneway"] += 1
+            bearing_source = "osm_oneway"
         else:
             tag_bearing = parse_direction_tag(tags.get("direction"), single_way_bearing)
             if tag_bearing is not None:
                 bearing = round(tag_bearing, 1) % 360.0
+                bearing_source = "osm_tag"
                 stats["osm_bearing_from_tag"] += 1
             else:
                 stats["osm_bearing_null"] += 1
@@ -216,6 +219,7 @@ def convert(elements, in_brazil, stats):
             "limit_light": limit_light,
             "limit_heavy": parse_limit(tags.get("maxspeed:hgv")),
             "source": "osm", "highway": highway, "km": None,
+            "uf": node.get("uf"), "bearing_source": bearing_source,
         })
     return radars
 
@@ -224,7 +228,8 @@ def new_stats():
     return {k: 0 for k in (
         "osm_discarded_not_enforcement", "osm_discarded_out_of_brazil",
         "osm_discarded_duplicates", "osm_discarded_near_antt",
-        "osm_discarded_near_dersp", "osm_discarded_near_cetsp",
+        "osm_discarded_near_dersp", "osm_discarded_near_cetsp", "osm_discarded_near_pbh",
+        "osm_discarded_near_recife", "osm_discarded_near_eptc",
         "osm_enriched_limit", "osm_enriched_highway", "osm_enriched_bearing",
         "osm_bearing_from_oneway", "osm_bearing_from_tag", "osm_bearing_null",
         "osm_limit_from_way", "osm_limit_null")}
