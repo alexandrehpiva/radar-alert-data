@@ -45,7 +45,7 @@ Consulta de 10/12/2026. Só entra na base fonte aberta com licença clara, coord
 - API de malhas do IBGE, UFs, qualidade intermediária (https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?intrarregiao=UF&qualidade=intermediaria&formato=application/vnd.geo+json), guardada em `data/ibge-malha-uf.geojson`. Serve só para achar a UF de um radar quando a fonte não a diz (OSM). Malha simplificada: divisas com erro de alguns quilômetros. Licença da malha [não confirmado].
 
 ### OpenStreetMap (`osm`, já existente)
-Snapshot `osm-br.json` com `timestamp_osm_base` 2026-12-10T06:01:35Z (Overpass por estado, feito pelo agente anterior). Consulta nova à Overpass para as Marginais, em 10/12/2026, falhou (HTTP 502 no servidor principal e resposta HTML de erro no espelho); por isso as contagens das Marginais usam o snapshot do dia. Licença ODbL 1.0.
+Snapshot `osm-br.json` com `timestamp_osm_base` 2026-12-10T06:01:35Z (Overpass por estado, coleta própria). Consulta nova à Overpass para as Marginais, em 10/12/2026, falhou (HTTP 502 no servidor principal e resposta HTML de erro no espelho); por isso as contagens das Marginais usam o snapshot do dia. Licença ODbL 1.0.
 
 ## Rejeitadas ou sem confirmação
 

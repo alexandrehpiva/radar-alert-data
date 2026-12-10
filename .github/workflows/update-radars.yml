@@ -20,41 +20,60 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Definir a versão do dia
+        run: |
+          VERSION="$(date -u +%Y.%-m.%-d)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # A versão tem sempre 3 partes (ano.mês.dia). Se o dia já tem release, nada é gerado nem publicado:
+          # uma segunda versão no mesmo dia seria igual à primeira ou exigiria um 4º componente.
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "SAME_DAY=true" >> "$GITHUB_ENV"
+            echo "A versão $VERSION já foi publicada hoje; nada a fazer."
+          fi
+
       - name: Testes
+        if: env.SAME_DAY != 'true'
         run: python3 -I -m unittest discover -s tools/tests
 
       - name: Baixar o CSV mais recente da ANTT
+        if: env.SAME_DAY != 'true'
         run: python3 -I tools/fetch_antt.py --out antt.csv
 
       - name: Baixar a lista de radares do DER-SP (rodovias estaduais)
+        if: env.SAME_DAY != 'true'
         run: python3 -I tools/fetch_dersp.py --out dersp.xlsx
 
       - name: Baixar a lista de radares da CET-SP (capital paulista)
+        if: env.SAME_DAY != 'true'
         run: python3 -I tools/fetch_cetsp.py --out cetsp.csv
 
       - name: Baixar a lista de radares de Belo Horizonte (BHTrans)
+        if: env.SAME_DAY != 'true'
         run: python3 -I tools/fetch_pbh.py --out pbh.csv
 
       - name: Baixar a lista de radares do Recife (CTTU)
+        if: env.SAME_DAY != 'true'
         run: python3 -I tools/fetch_recife.py --out recife.csv
 
       - name: Baixar a lista de radares de Porto Alegre (EPTC)
+        if: env.SAME_DAY != 'true'
         run: python3 -I tools/fetch_eptc.py --out eptc.dbf
 
       - name: Baixar os radares do OpenStreetMap
+        if: env.SAME_DAY != 'true'
         run: python3 -I tools/fetch_osm.py --out osm.json
 
       - name: Gerar a base
+        if: env.SAME_DAY != 'true'
         run: |
-          VERSION="$(date -u +%Y.%-m.%-d)"
-          if gh release view "v$VERSION" >/dev/null 2>&1; then VERSION="$VERSION.$GITHUB_RUN_NUMBER"; fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           python3 -I tools/build_dataset.py --input antt.csv --dersp dersp.xlsx --cetsp cetsp.csv --pbh pbh.csv --recife recife.csv --eptc eptc.dbf --osm osm.json --out-dir out --version "$VERSION"
 
       - name: Baixar o manifesto da última publicação
+        if: env.SAME_DAY != 'true'
         run: curl -fsSL -o previous.json "https://github.com/${{ github.repository }}/releases/latest/download/manifest.json" || rm -f previous.json
 
       - name: Decidir se publica
+        if: env.SAME_DAY != 'true'
         id: decide
         run: |
           result="$(python3 -I tools/should_publish.py --new out/manifest.json --previous previous.json)"

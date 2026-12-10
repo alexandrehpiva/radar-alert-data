@@ -2,7 +2,7 @@
 
 Objetivo: motorista em qualquer lugar do Brasil, uso pessoal; base de radares e de limites por UF, com atualização automática barata e fonte e validade por registro. Nada aqui é específico de uma cidade: a UF e a região são parâmetro dos geradores.
 
-Dados medidos em 10/12/2026. Radares: base `2026.12.10` gerada de ANTT (CSV 2026-10), DER-SP (2026-08), CET-SP (2026-11), BHTrans (2026-11), Recife (2026-03), EPTC (2026-12) e OpenStreetMap (snapshot Overpass de 10/12/2026 06:01 UTC, UF pela malha do IBGE). Vias: extratos do Geofabrik (norte, nordeste, centro-oeste e sul de 10/12; sudeste de 09/12). Os números vêm de `tools/coverage_report.py` e `tools/osm_coverage.py` (saída em `data/cobertura-osm-2026-12-10.json`).
+Dados medidos em 10/12/2026. Radares: base `2026.12.11` gerada de ANTT (CSV 2026-10), DER-SP (2026-08), CET-SP (2026-11), BHTrans (2026-11), Recife (2026-03), EPTC (2026-12) e OpenStreetMap (snapshot Overpass de 10/12/2026 06:01 UTC, UF pela malha do IBGE). Vias: extratos do Geofabrik (norte, nordeste, centro-oeste e sul de 10/12; sudeste de 09/12). Os números vêm de `tools/coverage_report.py` e `tools/osm_coverage.py` (saída em `data/cobertura-osm-2026-12-10.json`).
 
 ## 1. Radares por fonte e UF (base publicada, depois de remover duplicatas)
 
@@ -120,11 +120,11 @@ Tamanho: `radars.json` passou de 2,2 MB para 3,6 MB (271 KB comprimido com gzip)
 
 | O quê | Como | Frequência | Custo | Estado |
 |---|---|---|---|---|
-| Base de radares | GitHub Actions (`.github/workflows/update-radars.yml`): baixa as 7 fontes, gera, publica só se o conteúdo mudou ou se a última publicação tem mais de 30 dias (renova `verified_at`/`valid_until`); aborta se a base encolher mais de 20% | semanal (segunda 06:17 UTC) | grátis (minutos de runner) | automático, **sem remoto configurado ainda** (o repositório não tem remoto) |
+| Base de radares | GitHub Actions (`.github/workflows/update-radars.yml`): baixa as 7 fontes, gera, publica só se o conteúdo mudou ou se a última publicação tem mais de 30 dias (renova `verified_at`/`valid_until`); aborta se a base encolher mais de 20% | semanal (segunda 06:17 UTC) | grátis (minutos de runner) | automático |
 | Falha de uma fonte | o job falha e a base anterior continua valendo no app; nada é publicado pela metade | a cada execução | — | automático; plano: guardar o último arquivo bom de cada fonte municipal para a semana não ser perdida |
-| Overpass (OSM) | `fetch_osm.py` por estado com 3 espelhos. Em 10/12/2026 o servidor principal respondeu "permanently banned" para este computador e os espelhos devolveram erro de banco; o runner do GitHub pode ter outro resultado, **não testado** | semanal | — | risco aberto; plano: trocar a coleta por extrato do Geofabrik + `osmium` (as peças já existem em `osm_coverage.py`) |
-| Cobertura (tabelas acima) | `osm_coverage.py` nos 5 extratos do Geofabrik (~2,2 GB de download, ~9 min no Mac de Casa, pico ~2,3 GB de RAM) + `coverage_report.py` | mensal, manual | disco temporário (alguns GB) | manual |
-| Limites de velocidade por UF | `map-server/tools/speed_refresh.py` (launchd mensal): extrato regional, gera o pacote RASP por UF, confere hash, só troca se íntegro; SP leva ~6 min e 36,5 MB | mensal | CPU do Mac de Casa | automático (exemplo de plist no `map-server`) |
+| Overpass (OSM) | `fetch_osm.py` por estado com 3 espelhos. Em 10/12/2026 o servidor principal respondeu "permanently banned" a uma coleta local e os espelhos devolveram erro de banco; o runner do GitHub pode ter outro resultado, **não testado** | semanal | — | risco aberto; se a coleta falhar, o job para sem publicar e a base anterior continua valendo; alternativa: trocar a coleta por extrato do Geofabrik + `osmium` (as peças já existem em `osm_coverage.py`) |
+| Cobertura (tabelas acima) | `osm_coverage.py` nos 5 extratos do Geofabrik (~2,2 GB de download, ~9 min em um notebook, pico ~2,3 GB de RAM) + `coverage_report.py` | mensal, manual | disco temporário (alguns GB) | manual |
+| Limites de velocidade por UF | `map-server/tools/speed_refresh.py` (launchd mensal): extrato regional, gera o pacote RASP por UF, confere hash, só troca se íntegro; SP leva ~6 min e 36,5 MB | mensal | CPU local | automático (exemplo de plist no `map-server`) |
 | Fontes novas | reavaliar `docs/FONTES.md` (DF, Rio, Curitiba, Fortaleza e as UFs sem fonte): abrir o portal, conferir licença e coordenadas | trimestral | tempo | manual |
 
 **Frescor por fonte (janela de validade):** a ANTT troca o nome do CSV a cada mês (descoberto pela API CKAN); a CET-SP atualiza por semestre; o DER-SP não declara frequência; a BHTrans publica um CSV por mês; Recife anual; a EPTC sem frequência declarada; o OSM muda todos os dias.
