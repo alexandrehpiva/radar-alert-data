@@ -8,13 +8,29 @@ Imprime "publish" ou "skip: <motivo>" e sai com 0; sai com 1 e "abort: <motivo>"
 import argparse
 import json
 import sys
+from datetime import datetime, timezone
 
 MIN_COUNT = 1000
 MIN_RATIO_OF_PREVIOUS = 0.8
+# Cada registro traz `verified_at`/`valid_until`; sem publicar de tempos em tempos a validade vence no app.
+# Base sem mudança de conteúdo é republicada quando a última publicação tem mais que isto (dias).
+MAX_AGE_DAYS = 30
 
 
-def decide(new: dict, previous: dict | None) -> tuple[str, str]:
-    """Retorna (acao, motivo) com acao em {publish, skip, abort}."""
+def _age_days(previous: dict, now: datetime | None) -> float | None:
+    try:
+        then = datetime.strptime(previous["generated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (KeyError, ValueError):
+        return None
+    return ((now or datetime.now(timezone.utc)) - then).total_seconds() / 86400.0
+
+
+def decide(new: dict, previous: dict | None, now: datetime | None = None) -> tuple[str, str]:
+    """Retorna (acao, motivo) com acao em {publish, skip, abort}.
+
+    Quando os dois manifestos têm `content_sha256` (hash do conteúdo sem `verified_at`/`valid_until`), a
+    base só "mudou" se o conteúdo mudou; o `sha256` dos bytes muda a cada geração por causa das datas.
+    """
     count = int(new["count"])
     if count < MIN_COUNT:
         return "abort", f"base nova com apenas {count} radares (mínimo {MIN_COUNT})"
@@ -23,6 +39,13 @@ def decide(new: dict, previous: dict | None) -> tuple[str, str]:
     prev_count = int(previous["count"])
     if prev_count and count < prev_count * MIN_RATIO_OF_PREVIOUS:
         return "abort", f"queda de {prev_count} para {count} radares (mais de 20%)"
+    if new.get("content_sha256") and previous.get("content_sha256"):
+        if new["content_sha256"] != previous["content_sha256"]:
+            return "publish", f"conteúdo mudou ({prev_count} -> {count} radares)"
+        age = _age_days(previous, now)
+        if age is not None and age > MAX_AGE_DAYS:
+            return "publish", f"conteúdo igual, mas a última publicação tem {int(age)} dias: renova a validade"
+        return "skip", "conteúdo idêntico ao da última publicação"
     if new["sha256"] == previous["sha256"]:
         return "skip", "base idêntica à última publicada"
     return "publish", f"base mudou ({prev_count} -> {count} radares)"

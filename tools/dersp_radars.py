@@ -126,6 +126,6 @@ def convert(rows, in_brazil, stats):
             "direction": "both", "bearing": None,
             "limit_light": None, "limit_heavy": None,
             "source": "dersp", "highway": (row.get("Rodovia") or "").strip() or None,
-            "km": km, "_single": single,
+            "km": km, "uf": "SP", "_single": single,
         })
     return radars

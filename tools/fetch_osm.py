@@ -45,13 +45,19 @@ def build_query(state):
     ) % state
 
 
-def slim(elements):
-    """Mantem so o que a conversao usa (menos bytes, mesmo conteudo util)."""
+def slim(elements, uf=None):
+    """Mantem so o que a conversao usa (menos bytes, mesmo conteudo util).
+
+    `uf` (sigla do estado da consulta) fica gravada em cada no: e o que permite gerar a base por UF.
+    """
     out = []
     for e in elements:
         if e.get("type") == "node":
             tags = {k: e["tags"][k] for k in NODE_TAGS if k in e.get("tags", {})}
-            out.append({"type": "node", "id": e["id"], "lat": e["lat"], "lon": e["lon"], "tags": tags})
+            node = {"type": "node", "id": e["id"], "lat": e["lat"], "lon": e["lon"], "tags": tags}
+            if uf:
+                node["uf"] = uf
+            out.append(node)
         elif e.get("type") == "way" and e.get("geometry"):
             tags = {k: e["tags"][k] for k in WAY_TAGS if k in e.get("tags", {})}
             out.append({"type": "way", "id": e["id"], "nodes": e["nodes"],
@@ -123,7 +129,7 @@ def main(argv=None):
     for state in states:
         document = fetch_state(state)
         timestamp = max(timestamp, document.get("osm3s", {}).get("timestamp_osm_base", ""))
-        chunks.append(slim(document["elements"]))
+        chunks.append(slim(document["elements"], state))
         print("%s: %d elementos" % (state, len(chunks[-1])))
         time.sleep(2)
     result = {"timestamp_osm_base": timestamp, "states": states, "elements": merge(chunks)}

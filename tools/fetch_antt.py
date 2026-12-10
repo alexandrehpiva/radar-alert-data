@@ -7,8 +7,12 @@ Falha com código != 0 se a fonte estiver fora do formato esperado: nunca public
 
 import argparse
 import json
+import os
 import sys
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fetch_util  # noqa: E402
 
 PACKAGE_URL = "https://dados.antt.gov.br/api/3/action/package_show?id=radar"
 USER_AGENT = "radar-alert-pipeline/0.1"
@@ -57,9 +61,10 @@ def main() -> int:
     print(f"recurso: {resource['name']} (last_modified={resource.get('last_modified')}) {resource['url']}")
     raw = _get(resource["url"])
     check_header(raw)
-    with open(args.out, "wb") as handle:
-        handle.write(raw)
-    print(f"gravado {len(raw)} bytes em {args.out}")
+    digest = fetch_util.write_with_sidecar(
+        args.out, raw, fonte=resource["url"], last_modified=resource.get("last_modified"),
+        licenca=package["result"].get("license_id"))
+    print(f"gravado {len(raw)} bytes em {args.out} sha256={digest}")
     return 0
 
 

@@ -3,10 +3,13 @@
 
 Le o CSV "Dados dos Radares" da ANTT (ISO-8859-1, ';', decimal com virgula) e
 gera radars.json + manifest.json de forma deterministica. Somente stdlib.
-Opcionalmente soma os radares do DER-SP (--dersp XLSX), da CET-SP (--cetsp CSV) e do
-OpenStreetMap (--osm JSON, de tools/fetch_osm.py). Prioridade: ANTT > DER-SP > CET-SP > OSM.
+Opcionalmente soma os radares do DER-SP (--dersp XLSX), da CET-SP (--cetsp CSV), das prefeituras
+com dados abertos (--pbh CSV, --recife CSV, --eptc DBF) e do OpenStreetMap (--osm JSON, de tools/fetch_osm.py).
+Prioridade: ANTT > DER-SP > CET-SP > prefeituras > OSM. Alem do radars.json (contrato do app 0.7.0), grava
+um arquivo por UF (radars-<UF>.json) e o manifest.json com a lista de UFs, contagem e hash de cada uma.
 Uso: python3 -I tools/build_dataset.py --input CSV --out-dir DIR --version X.Y.Z
-     [--dersp radares.xlsx] [--cetsp locais.csv] [--osm osm.json]
+     [--dersp radares.xlsx] [--cetsp locais.csv] [--pbh pbh.csv] [--recife recife.csv] [--eptc eptc.dbf]
+     [--osm osm.json]
 """
 import argparse
 import csv
@@ -17,26 +20,39 @@ import os
 import re
 import sys
 import unicodedata
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cetsp_radars  # noqa: E402
 import dersp_radars  # noqa: E402
+import eptc_radars  # noqa: E402
 import osm_radars  # noqa: E402
+import pbh_radars  # noqa: E402
+import recife_radars  # noqa: E402
+import uf_lookup  # noqa: E402
 
 ENCODING = "iso-8859-1"
 DEDUP_METERS = 30.0
 # Radar do OSM a menos de 40 m de um da ANTT (e sem sentido contrario conhecido) e o mesmo ponto.
 CROSS_SOURCE_METERS = 40.0
-# Fontes oficiais somadas a ANTT (DER-SP e CET-SP). Prioridade na ordem: ANTT > DER-SP > CET-SP.
-OFFICIAL_SOURCES = ("antt", "dersp", "cetsp")
+# Fontes oficiais somadas a ANTT. Prioridade na ordem: ANTT > DER-SP > CET-SP > prefeituras (cidades distintas).
+OFFICIAL_SOURCES = ("antt", "dersp", "cetsp", "pbh", "recife", "eptc")
+# Fontes municipais (modulo com convert/new_stats/SOURCE), na ordem de uniao.
+MUNICIPAL = (("pbh", pbh_radars), ("recife", recife_radars), ("eptc", eptc_radars))
+# Quanto tempo uma linha vale sem nova verificacao, por fonte (dias), contado de `verified_at`. Pelo ritmo
+# de atualizacao da fonte: ANTT/DER-SP irregulares (ate ~4-6 meses), CET-SP semestral, BHTrans mensal,
+# Recife anual, EPTC irregular, OSM muda todo dia (voluntarios), por isso a janela mais curta.
+VALIDITY_DAYS = {"antt": 120, "dersp": 180, "cetsp": 200, "pbh": 60, "recife": 400, "eptc": 180, "osm": 45}
+# Campos acrescentados ao radars.json (aditivos; o app 0.7.0 ignora chaves desconhecidas).
+CONTENT_FIELDS = ("uf", "confidence", "bearing_source")
+VOLATILE_FIELDS = ("verified_at", "valid_until")
 # Oficial a menos disto de outro oficial de maior prioridade e o mesmo ponto (a de maior prioridade vence).
 OFFICIAL_CROSS_METERS = 40.0
 # Duplicata dentro da mesma fonte oficial (o sentido da CET-SP/DER-SP e desconhecido, entao sem filtro de pista).
 OFFICIAL_SAME_SOURCE_METERS = 10.0
 # Raio em que o radar do OSM e o mesmo ponto de um oficial, por fonte. A CET-SP tem coordenada de
 # uma pista so e avenidas largas, por isso raio menor (perder um radar custa mais que avisar duas vezes).
-OSM_MATCH_METERS = {"antt": 40.0, "dersp": 40.0, "cetsp": 25.0}
+OSM_MATCH_METERS = {"antt": 40.0, "dersp": 40.0, "cetsp": 25.0, "pbh": 25.0, "recife": 25.0, "eptc": 25.0}
 # Oficial de um unico sentido: raio menor (a outra pista pode ter radar proprio) e so ele herda o sentido do OSM.
 SINGLE_DIRECTION_MATCH_METERS = 20.0
 OPPOSITE_DEG = 90.0
@@ -193,6 +209,7 @@ def estimate_bearings(radars, stats):
         if r["direction"] == "decreasing":
             value += 180.0
         r["bearing"] = round(value % 360.0, 1) % 360.0
+        r["bearing_source"] = "antt_neighbors"
         estimated += 1
     stats["bearing_estimated"] = estimated
     stats["bearing_null_reasons"] = reasons
@@ -306,6 +323,7 @@ def _enrich_from_osm(official, osm_radar, distance, stats):
     if (official["bearing"] is None and osm_radar["bearing"] is not None
             and official.get("_single") and distance <= SINGLE_DIRECTION_MATCH_METERS):
         official["bearing"] = osm_radar["bearing"]
+        official["bearing_source"] = "osm_inherited"
         stats["osm_enriched_bearing"] += 1
 
 
@@ -339,8 +357,46 @@ def merge_osm(antt, osm, stats):
     return antt + kept
 
 
-def build(rows, osm_elements=None, cetsp_rows=None, dersp_rows=None):
-    """Retorna (radars, stats). Nada e descartado sem ser contado."""
+def confidence_of(radar):
+    """high: oficial com limite (ANTT sempre); medium: oficial sem limite ou OSM com limite; low: OSM sem limite."""
+    if radar["source"] == "antt":
+        return "high"
+    if radar["source"] == "osm":
+        return "medium" if radar["limit_light"] is not None else "low"
+    return "high" if radar["limit_light"] is not None else "medium"
+
+
+def annotate(radars, lookup, stats):
+    """Acrescenta uf, confidence e bearing_source (campos aditivos) na ordem fixa; UF ausente vem da malha."""
+    stats["uf_counts"], stats["uf_from_lookup"], stats["uf_unassigned"] = {}, 0, 0
+    out = []
+    for r in radars:
+        uf = r.get("uf") if r.get("uf") in uf_lookup.UFS else None
+        if uf is None and lookup is not None:
+            uf = lookup.uf_of(r["lat"], r["lon"])
+            stats["uf_from_lookup"] += uf is not None
+        if uf is None:
+            stats["uf_unassigned"] += 1
+        else:
+            stats["uf_counts"][uf] = stats["uf_counts"].get(uf, 0) + 1
+        item = {k: r[k] for k in BASE_FIELDS}
+        item["uf"] = uf
+        item["confidence"] = confidence_of(r)
+        item["bearing_source"] = r.get("bearing_source") if r["bearing"] is not None else None
+        out.append(item)
+    return out
+
+
+BASE_FIELDS = ("id", "lat", "lon", "type", "direction", "bearing", "limit_light", "limit_heavy",
+               "source", "highway", "km")
+
+
+def build(rows, osm_elements=None, cetsp_rows=None, dersp_rows=None, municipal_rows=None, lookup=None):
+    """Retorna (radars, stats). Nada e descartado sem ser contado.
+
+    `municipal_rows`: {"pbh": linhas, "recife": linhas, "eptc": linhas} (so as fontes presentes).
+    `lookup`: UfLookup para achar a UF de radar cuja fonte nao a diz (OSM).
+    """
     stats = {"total_rows": len(rows), "discarded_inactive": 0,
              "discarded_invalid_coordinates": 0, "discarded_out_of_brazil": 0,
              "discarded_unknown_direction": 0, "discarded_duplicates": 0,
@@ -389,6 +445,8 @@ def build(rows, osm_elements=None, cetsp_rows=None, dersp_rows=None):
     for r in radars:
         item = {"id": make_id(r)}
         item.update({k: v for k, v in r.items() if not k.startswith("_")})
+        uf = (r["_uf"] or "").strip().upper()
+        item["uf"] = uf if uf in uf_lookup.UFS else None
         out.append(item)
     if dersp_rows is not None:
         stats.update(dersp_radars.new_stats())
@@ -398,6 +456,11 @@ def build(rows, osm_elements=None, cetsp_rows=None, dersp_rows=None):
         stats.update(cetsp_radars.new_stats())
         found = cetsp_radars.convert(cetsp_rows, in_brazil, stats)
         out = merge_official(out, found, "cetsp", stats)
+    for name, module in MUNICIPAL:
+        if municipal_rows and name in municipal_rows:
+            stats.update(module.new_stats())
+            found = module.convert(municipal_rows[name], in_brazil, stats)
+            out = merge_official(out, found, name, stats)
     if osm_elements is not None:
         stats.update(osm_radars.new_stats())
         found = osm_radars.convert(osm_elements, in_brazil, stats)
@@ -405,6 +468,7 @@ def build(rows, osm_elements=None, cetsp_rows=None, dersp_rows=None):
         out = merge_osm(out, found, stats)
     for r in out:
         r.pop("_single", None)
+    out = annotate(out, lookup, stats)
     ids = [r["id"] for r in out]
     if len(ids) != len(set(ids)):
         raise ValueError("colisao de id estavel entre radares distintos")
@@ -420,15 +484,50 @@ def serialize(radars):
                        sort_keys=False) + "\n").encode("utf-8")
 
 
+def _content_view(radars):
+    """Registros sem os campos que mudam a cada geracao (verified_at, valid_until): base do content_sha256."""
+    return [{k: v for k, v in r.items() if k not in VOLATILE_FIELDS} for r in radars]
+
+
+def stamp_validity(radars, generated_at):
+    """Acrescenta verified_at (dia da geracao) e valid_until (verified_at + janela da fonte) a cada registro."""
+    verified = generated_at[:10]
+    base = date.fromisoformat(verified)
+    out = []
+    for r in radars:
+        item = dict(r)
+        item["verified_at"] = verified
+        item["valid_until"] = (base + timedelta(days=VALIDITY_DAYS[r["source"]])).isoformat()
+        out.append(item)
+    return out
+
+
 def write_outputs(radars, out_dir, version, generated_at, sources=None):
+    """Grava radars.json (contrato do app), radars-<UF>.json e manifest.json. Devolve o manifesto."""
     os.makedirs(out_dir, exist_ok=True)
+    for name in os.listdir(out_dir):
+        if re.fullmatch(r"radars-[A-Z]{2}\.json", name):
+            os.remove(os.path.join(out_dir, name))
+    radars = stamp_validity(radars, generated_at)
     payload = serialize(radars)
+    ufs = {}
+    for uf in sorted({r["uf"] for r in radars if r["uf"]}):
+        subset = [r for r in radars if r["uf"] == uf]
+        raw = serialize(subset)
+        name = "radars-%s.json" % uf
+        with open(os.path.join(out_dir, name), "wb") as fh:
+            fh.write(raw)
+        ufs[uf] = {"file": name, "count": len(subset), "sha256": hashlib.sha256(raw).hexdigest(),
+                   "content_sha256": hashlib.sha256(serialize(_content_view(subset))).hexdigest()}
     manifest = {
         "version": version,
         "sha256": hashlib.sha256(payload).hexdigest(),
         "generated_at": generated_at,
         "count": len(radars),
         "sources": sources or [SOURCE],
+        "content_sha256": hashlib.sha256(serialize(_content_view(radars))).hexdigest(),
+        "unassigned_uf": sum(1 for r in radars if not r["uf"]),
+        "ufs": ufs,
     }
     with open(os.path.join(out_dir, "radars.json"), "wb") as fh:
         fh.write(payload)
@@ -474,6 +573,11 @@ def report(stats, manifest):
                   % (OFFICIAL_CROSS_METERS, stats["cetsp_discarded_near_official"],
                      OFFICIAL_SAME_SOURCE_METERS, stats["cetsp_discarded_duplicates"],
                      stats["cetsp_single_direction"], stats["cetsp_limit_null"])]
+    for name, module in MUNICIPAL:
+        if name + "_rows" in stats:
+            lines.append("%s: linhas %d | " % (name, stats[name + "_rows"]) + " | ".join(
+                "%s %d" % (k[len(name) + 1:].replace("_", " "), v) for k, v in stats.items()
+                if k.startswith(name + "_") and k != name + "_rows"))
     if "osm_candidates" in stats:
         lines += ["osm: candidatos %d | descartados perto da ANTT (< %d m): %d | duplicatas (< %d m): %d"
                   % (stats["osm_candidates"], CROSS_SOURCE_METERS, stats["osm_discarded_near_antt"],
@@ -488,12 +592,36 @@ def report(stats, manifest):
                   "osm: limite pela via: %d | sem limite: %d"
                   % (stats["osm_limit_from_way"], stats["osm_limit_null"]),
                   "radares por fonte: " + json.dumps(stats["source_counts"], sort_keys=True)]
+    lines += ["UF: %s | UF pela malha do IBGE: %d | sem UF: %d"
+              % (json.dumps(stats["uf_counts"], sort_keys=True), stats["uf_from_lookup"], stats["uf_unassigned"])]
     lines += ["versao: %s sha256: %s" % (manifest["version"], manifest["sha256"])]
     return "\n".join(lines)
 
 
+def source_date(path):
+    """Data (AAAA-MM-DD) da publicacao da fonte, lida do `<arquivo>.sha256` ao lado (`last_modified` ou
+    `metadata_modified`); None se nao ha o que ler (nunca inventa)."""
+    try:
+        with open(path + ".sha256", encoding="utf-8") as handle:
+            for line in handle:
+                match = re.match(r"#\s*(?:last_modified|metadata_modified):\s*(\d{4}-\d\d-\d\d)", line)
+                if match:
+                    return match.group(1)
+    except OSError:
+        pass
+    return None
+
+
+def describe_source(source, name, path):
+    """Fonte do manifesto + data da fonte e janela de validade dos registros dela."""
+    item = dict(source)
+    item["date"] = source_date(path) if path else None
+    item["valid_days"] = VALIDITY_DAYS[name]
+    return item
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Gera radars.json e manifest.json a partir do CSV da ANTT.")
+    ap = argparse.ArgumentParser(description="Gera radars.json, radars-<UF>.json e manifest.json a partir do CSV da ANTT.")
     ap.add_argument("--input", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--version", required=True)
@@ -503,6 +631,11 @@ def main(argv=None):
                     help="CSV 'Locais Fiscalizados' da CET-SP (UTF-8, ','); soma os radares da capital paulista")
     ap.add_argument("--dersp", default=None,
                     help="planilha .xlsx 'Radar' do DER-SP; soma os radares das rodovias estaduais")
+    ap.add_argument("--pbh", default=None, help="CSV 'Fiscalizacao Eletronica' da BHTrans (Belo Horizonte)")
+    ap.add_argument("--recife", default=None, help="CSV de equipamentos de fiscalizacao do Recife (CTTU)")
+    ap.add_argument("--eptc", default=None, help=".dbf da EPTC (Porto Alegre, ObservaMOB)")
+    ap.add_argument("--uf-mesh", default=uf_lookup.DEFAULT_PATH,
+                    help="malha estadual do IBGE (GeoJSON) para achar a UF de radar sem UF na fonte")
     ap.add_argument("--generated-at", default=None,
                     help="ISO UTC (ex.: 2026-12-09T00:00:00Z); padrao: agora")
     args = ap.parse_args(argv)
@@ -523,10 +656,30 @@ def main(argv=None):
             cetsp_rows = list(reader)
     if args.dersp:
         dersp_rows = dersp_radars.read_xlsx(args.dersp)
-    radars, stats = build(read_rows(args.input), osm_elements, cetsp_rows, dersp_rows)
-    sources = [SOURCE] + ([dersp_radars.SOURCE] if dersp_rows is not None else []) \
-        + ([cetsp_radars.SOURCE] if cetsp_rows is not None else []) \
-        + ([osm_radars.SOURCE] if osm_elements is not None else [])
+    municipal_rows, municipal_paths = {}, {}
+    for name, path, validate in (("pbh", args.pbh, pbh_radars.validate_header),
+                                 ("recife", args.recife, recife_radars.validate_header)):
+        if path:
+            with open(path, encoding="utf-8-sig", newline="") as fh:
+                reader = csv.DictReader(fh, delimiter=";")
+                validate(reader.fieldnames)
+                municipal_rows[name] = list(reader)
+            municipal_paths[name] = path
+    if args.eptc:
+        municipal_rows["eptc"] = eptc_radars.read_dbf(args.eptc)
+        municipal_paths["eptc"] = args.eptc
+    lookup = uf_lookup.UfLookup.load(args.uf_mesh) if os.path.exists(args.uf_mesh) else None
+    radars, stats = build(read_rows(args.input), osm_elements, cetsp_rows, dersp_rows, municipal_rows, lookup)
+    sources = [describe_source(SOURCE, "antt", args.input)]
+    if dersp_rows is not None:
+        sources.append(describe_source(dersp_radars.SOURCE, "dersp", args.dersp))
+    if cetsp_rows is not None:
+        sources.append(describe_source(cetsp_radars.SOURCE, "cetsp", args.cetsp))
+    for name, module in MUNICIPAL:
+        if name in municipal_rows:
+            sources.append(describe_source(module.SOURCE, name, municipal_paths[name]))
+    if osm_elements is not None:
+        sources.append(describe_source(osm_radars.SOURCE, "osm", args.osm))
     manifest = write_outputs(radars, args.out_dir, args.version, generated_at, sources)
     print(report(stats, manifest))
     return 0

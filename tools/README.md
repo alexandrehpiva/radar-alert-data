@@ -95,3 +95,26 @@ Os `fetch_*` descobrem o recurso pela API CKAN, validam cabecalho e minimo de li
 | OSM x oficial de um unico sentido | 20 m | o oficial |
 
 Sentidos opostos conhecidos (>90 graus) nunca sao duplicata. O oficial vencedor (DER-SP, CET-SP; nunca a ANTT) e completado pelo OSM so onde esta vazio: `limit_light` (e `limit_heavy`), `highway` e, somente se for de um unico sentido e o radar do OSM estiver a ate 20 m, `bearing`. "Um unico sentido": CET-SP = um unico par `(A/B)` e sem `OPOSTO` na descricao; DER-SP = `Faixas` com um unico ponto cardeal.
+
+
+## Prefeituras com dados abertos (`fetch_pbh.py`, `fetch_recife.py`, `fetch_eptc.py`, `pbh_radars.py`, `recife_radars.py`, `eptc_radars.py`)
+```
+python3 -I tools/fetch_pbh.py --out pbh.csv        # BHTrans, CSV mensal (CC BY)
+python3 -I tools/fetch_recife.py --out recife.csv  # CTTU, CSV (ODbL)
+python3 -I tools/fetch_eptc.py --out eptc.dbf      # EPTC, .dbf do shapefile (uso livre com citacao da fonte)
+python3 -I tools/build_dataset.py --input antt.csv --pbh pbh.csv --recife recife.csv --eptc eptc.dbf --out-dir out --version 2026.12.10
+```
+Cada `fetch_*` descobre o recurso (CKAN ou link publico), valida cabecalho e minimo de linhas e grava `<arquivo>.sha256` com fonte, data e licenca (o build le a data dai e a poe no manifesto). A BHTrans recusa (403) o User-Agent padrao; `fetch_util.py` manda um identificado.
+
+- **BHTrans** (`pbh-<hash>`): so "Controlador Eletronico de Velocidade" (`fixed`) e "Detector de Avanco de Semaforo" (`traffic_light`); conversao proibida e invasao de faixa exclusiva sao descartados e contados (51 em 473). `GEOMETRIA` e `POINT (x y)` em EPSG:31983 (UTM 23S): `projection.py` reprojeta (serie de Kruger; testada contra a integral do arco de meridiano e por ida e volta). Limite fora de 5..130 (ha um 260, erro de digitacao na fonte) vira nulo. `SENTIDO_FISCALIZADO` "Unico" marca um sentido so (para herdar o sentido do OSM).
+- **Recife** (`recife-<hash>`): so `FIXO` com velocidade; `40 km/h e 60 Km/h` -> leve 60, pesado 40 (mesma premissa da CET-SP). O CSV tem acentos corrompidos na origem; o endereco nao entra no `radars.json`. Datum nao declarado na fonte: tratado como WGS84.
+- **Porto Alegre** (`eptc-<hash>`): le o `.dbf` (leitor dBase III minimo); "Fixo Controlador (Pardal)" -> `fixed`, "Fixo Redutor (Lombada)" -> `speed_bump`, "DAS" -> `traffic_light`; "Medidor Portatil (Radar)" (ponto de radar movel, 53 de 154) e descartado e contado.
+
+## Campos por registro e arquivos por UF
+`uf` (da fonte; no OSM, a UF da consulta ou a malha do IBGE via `uf_lookup.py`; fora de qualquer poligono = nulo), `confidence` (`high` oficial com limite; `medium` oficial sem limite ou OSM com limite; `low` OSM sem limite), `bearing_source`, `verified_at` e `valid_until`. Janelas (`VALIDITY_DAYS` em `build_dataset.py`): ANTT 120, DER-SP 180, CET-SP 200, BHTrans 60, Recife 400, EPTC 180, OSM 45 dias. `write_outputs` grava `radars.json`, `radars-<UF>.json` e o manifesto; `content_sha256` ignora `verified_at`/`valid_until`.
+
+## Cobertura do OSM por UF (`osm_coverage.py`)
+```
+python3 -I tools/osm_coverage.py --pbf norte.osm.pbf --pbf sul.osm.pbf --out cobertura-osm.json --work /pasta/com/espaco
+```
+Precisa do `osmium` e dos extratos regionais do Geofabrik (nome comecando por `norte`, `nordeste`, `centro-oeste`, `sudeste` ou `sul`). Mede, por UF e classe de via, os km com `maxspeed` numerico, com valor implicito marcado e sem nada, e conta os nos de radar. Nao usa a Overpass (o servico publico bloqueou/derrubou a consulta em 10/12/2026).

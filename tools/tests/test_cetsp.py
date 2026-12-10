@@ -81,7 +81,7 @@ class ConvertTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in r.items() if k != "id"},
                          {"lat": -23.579084, "lon": -46.685642, "type": "fixed", "direction": "both",
                           "bearing": None, "limit_light": 50, "limit_heavy": None, "source": "cetsp",
-                          "highway": None, "km": None, "_single": True})
+                          "highway": None, "km": None, "uf": "SP", "_single": True})
         self.assertRegex(r["id"], r"^cetsp-[0-9a-f]{10}$")
         self.assertEqual(st["cetsp_single_direction"], 1)
 
