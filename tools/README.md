@@ -63,3 +63,35 @@ Regras de `osm_radars.py`:
 - `direction` e sempre `both`; `km` e sempre `null`; `highway` e o primeiro `ref` da via.
 - Dedup: OSM < 40 m de ANTT (sentido nao oposto) cai; OSM x OSM < 30 m cai, preferindo o que tem `bearing`; dois sentidos conhecidos com mais de 90 graus de diferenca nunca sao duplicata.
 - `id` = `osm-<id do no>` (estavel entre execucoes).
+
+
+## Radares do DER-SP e da CET-SP (`fetch_dersp.py`, `dersp_radars.py`, `fetch_cetsp.py`, `cetsp_radars.py`)
+```
+python3 -I tools/fetch_dersp.py --out dersp.xlsx
+python3 -I tools/fetch_cetsp.py --out cetsp.csv
+python3 -I tools/build_dataset.py --input antt.csv --dersp dersp.xlsx --cetsp cetsp.csv --osm osm.json --out-dir out --version 2026.12.3
+```
+Os `fetch_*` descobrem o recurso pela API CKAN, validam cabecalho e minimo de linhas e gravam `<arquivo>.sha256` (checksum, URL, data da fonte, licenca).
+
+**CET-SP** (`cetsp-<hash>`, hash do `CODIGO LOCAL`; CSV UTF-8 com BOM, separador `,`):
+- Ativo = `DESATIVACAO` vazia (879 de 2.074 linhas no CSV 2026-11).
+- Tipo pelo `ENQUADRAMENTO`: contem `V` -> `fixed`; sem `V` e com `A`/`P` -> `traffic_light`; o resto (rodizio, fretado, faixa exclusiva sem velocidade) e descartado e contado (4 no CSV 2026-11). A coluna `TIPO` e sempre `FIXO`.
+- Limite: `50 km/h` -> leve 50; `90/60 km/h` -> leve 90, pesado 60 (maior e menor; a CET nao define a ordem: premissa, ver `docs/FONTES.md`).
+- `direction` sempre `both` e `bearing` nulo: o texto da CET so tem `(BAIRRO/CENTRO)` ou `(INTERLAGOS/CASTELO BRANCO)`, que nao e azimute sem geometria de via; nenhuma descricao traz ponto cardeal.
+
+**DER-SP** (`dersp-<hash>` do `Codigo`; planilha lida com `zipfile`):
+- Linhas sem codigo (115) sao descartadas; `Cancelamento` preenchido descarta; coordenada em `Coordenadas` ("lat, lon"); 3 linhas com longitude sem sinal/truncada caem em "fora do Brasil" e nao sao consertadas.
+- Tipo: `C*` (CEV, CEC) -> `fixed`; `R*` (REV, REC) -> `speed_bump` (como a ANTT). Legenda das siglas nao publicada: [nao confirmado].
+- `highway` = `Rodovia` como vem (`SP 008`), `km` = `Km`; sem limite de velocidade (`limit_*` nulos), `direction` `both`, `bearing` nulo (so um ponto cardeal em `Faixas` marca "um sentido", nunca vira azimute).
+
+**Juncao** (`build_dataset.merge_official`, `merge_osm`; constantes no topo de `build_dataset.py`):
+
+| par | raio | quem vence |
+|---|---|---|
+| DER-SP ou CET-SP x oficial de maior prioridade (ANTT > DER-SP) | 40 m | o de maior prioridade |
+| mesma fonte oficial | 10 m | o primeiro (ordem por id) |
+| OSM x ANTT, OSM x DER-SP | 40 m | o oficial |
+| OSM x CET-SP | 25 m | a CET-SP |
+| OSM x oficial de um unico sentido | 20 m | o oficial |
+
+Sentidos opostos conhecidos (>90 graus) nunca sao duplicata. O oficial vencedor (DER-SP, CET-SP; nunca a ANTT) e completado pelo OSM so onde esta vazio: `limit_light` (e `limit_heavy`), `highway` e, somente se for de um unico sentido e o radar do OSM estiver a ate 20 m, `bearing`. "Um unico sentido": CET-SP = um unico par `(A/B)` e sem `OPOSTO` na descricao; DER-SP = `Faixas` com um unico ponto cardeal.
