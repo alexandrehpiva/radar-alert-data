@@ -46,3 +46,20 @@ Lista de `{id, lat, lon, type, direction, bearing, limit_light, limit_heavy, sou
 
 ## Licenca e atribuicao
 Fonte: ANTT — Dados dos Radares, licenca Creative Commons Attribution (CC BY). A atribuicao ("Dados: ANTT - Agencia Nacional de Transportes Terrestres, CC BY") deve aparecer na tela "Sobre" do app (CA-10). Dados abertos apenas; proibido usar bases proprietarias (ADR 0003).
+
+
+## Radares do OpenStreetMap (`fetch_osm.py`, `osm_radars.py`)
+```
+python3 -I tools/fetch_osm.py --out osm.json [--states SP,RJ]
+python3 -I tools/build_dataset.py --input antt.csv --osm osm.json --out-dir out --version 2026.12.1
+```
+`fetch_osm.py` consulta a Overpass API por estado (espelhos em ordem, com espera crescente) e falha se vierem menos de 5.000 radares no Brasil todo. Saida: nos de radar + vias que os contem (so as tags usadas).
+
+Regras de `osm_radars.py`:
+- Entram nos com `highway=speed_camera` ou `enforcement` em `maxspeed`, `speed_camera`, `traffic_signals`, `red_light_camera`, `average_speed`.
+- Tipo: `red_light_camera`/`traffic_signals` sem `maxspeed` -> `traffic_light`; `traffic_calming=*` -> `speed_bump`; `average_speed` -> `other`; o resto -> `fixed`.
+- `limit_light` = `maxspeed` do no (so numero, ex. `60`, `40kmh`); sem ele, o `maxspeed` da via se todas as vias do no concordam. `limit_heavy` = `maxspeed:hgv`.
+- `bearing`: so se o no esta numa via de mao unica (`oneway=yes/-1`, rotatoria, motorway) ou em varias que concordam em 30 graus; `oneway=-1` inverte. Sem isso, usa a tag `direction` (graus, ponto cardeal, ou forward/backward numa via unica). Se nada serve, `null`.
+- `direction` e sempre `both`; `km` e sempre `null`; `highway` e o primeiro `ref` da via.
+- Dedup: OSM < 40 m de ANTT (sentido nao oposto) cai; OSM x OSM < 30 m cai, preferindo o que tem `bearing`; dois sentidos conhecidos com mais de 90 graus de diferenca nunca sao duplicata.
+- `id` = `osm-<id do no>` (estavel entre execucoes).

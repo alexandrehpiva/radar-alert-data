@@ -3,7 +3,8 @@
 
 Le o CSV "Dados dos Radares" da ANTT (ISO-8859-1, ';', decimal com virgula) e
 gera radars.json + manifest.json de forma deterministica. Somente stdlib.
-Uso: python3 -I tools/build_dataset.py --input CSV --out-dir DIR --version X.Y.Z
+Opcionalmente soma os radares do OpenStreetMap (tools/fetch_osm.py) com --osm JSON.
+Uso: python3 -I tools/build_dataset.py --input CSV --out-dir DIR --version X.Y.Z [--osm osm.json]
 """
 import argparse
 import csv
@@ -16,8 +17,14 @@ import sys
 import unicodedata
 from datetime import datetime, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import osm_radars  # noqa: E402
+
 ENCODING = "iso-8859-1"
 DEDUP_METERS = 30.0
+# Radar do OSM a menos de 40 m de um da ANTT (e sem sentido contrario conhecido) e o mesmo ponto.
+CROSS_SOURCE_METERS = 40.0
+OPPOSITE_DEG = 90.0
 # Caixa delimitadora do Brasil (inclui ilhas oceanicas proximas ao continente).
 BRAZIL_LAT = (-33.75, 5.28)
 BRAZIL_LON = (-73.99, -34.79)
@@ -209,12 +216,63 @@ def dedup(radars, meters=DEDUP_METERS):
     return kept, dropped
 
 
-def build(rows):
+class PointIndex:
+    """Grade de ~110 m para achar vizinhos a poucas dezenas de metros sem comparar todos os pares."""
+
+    CELL = 0.001
+
+    def __init__(self):
+        self.cells = {}
+
+    def _key(self, lat, lon):
+        return (math.floor(lat / self.CELL), math.floor(lon / self.CELL))
+
+    def near(self, lat, lon):
+        ky, kx = self._key(lat, lon)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                yield from self.cells.get((ky + dy, kx + dx), ())
+
+    def add(self, item):
+        self.cells.setdefault(self._key(item["lat"], item["lon"]), []).append(item)
+
+
+def _opposite(a, b):
+    """True so quando os dois sentidos sao conhecidos e apontam para lados opostos."""
+    if a["bearing"] is None or b["bearing"] is None:
+        return False
+    return osm_radars.angle_diff(a["bearing"], b["bearing"]) > OPPOSITE_DEG
+
+
+def merge_osm(antt, osm, stats):
+    """Soma radares do OSM aos da ANTT. A ANTT sempre vence; pistas opostas nao sao duplicata."""
+    index = PointIndex()
+    for r in antt:
+        index.add(r)
+    kept = []
+    # Quem tem sentido conhecido entra primeiro e vence a duplicata sem sentido.
+    for r in sorted(osm, key=lambda r: (r["bearing"] is None, r["id"])):
+        near = [k for k in index.near(r["lat"], r["lon"])
+                if not _opposite(r, k)
+                and haversine_m(r["lat"], r["lon"], k["lat"], k["lon"]) < CROSS_SOURCE_METERS]
+        if any(k["source"] == "antt" for k in near):
+            stats["osm_discarded_near_antt"] += 1
+            continue
+        if any(haversine_m(r["lat"], r["lon"], k["lat"], k["lon"]) < DEDUP_METERS for k in near):
+            stats["osm_discarded_duplicates"] += 1
+            continue
+        index.add(r)
+        kept.append(r)
+    kept.sort(key=lambda r: (r["lat"], r["lon"], r["id"]))
+    return antt + kept
+
+
+def build(rows, osm_elements=None):
     """Retorna (radars, stats). Nada e descartado sem ser contado."""
     stats = {"total_rows": len(rows), "discarded_inactive": 0,
              "discarded_invalid_coordinates": 0, "discarded_out_of_brazil": 0,
              "discarded_unknown_direction": 0, "discarded_duplicates": 0,
-             "type_other": 0, "type_counts": {}, "raw_types": {}}
+             "type_other": 0, "type_counts": {}, "raw_types": {}, "source_counts": {}}
     radars = []
     for row in rows:
         if norm(row.get("situacao")) != "ativo":
@@ -260,11 +318,17 @@ def build(rows):
         item = {"id": make_id(r)}
         item.update({k: v for k, v in r.items() if not k.startswith("_")})
         out.append(item)
+    if osm_elements is not None:
+        stats.update(osm_radars.new_stats())
+        found = osm_radars.convert(osm_elements, in_brazil, stats)
+        stats["osm_candidates"] = len(found)
+        out = merge_osm(out, found, stats)
     ids = [r["id"] for r in out]
     if len(ids) != len(set(ids)):
         raise ValueError("colisao de id estavel entre radares distintos")
     for r in out:
         stats["type_counts"][r["type"]] = stats["type_counts"].get(r["type"], 0) + 1
+        stats["source_counts"][r["source"]] = stats["source_counts"].get(r["source"], 0) + 1
     stats["count"] = len(out)
     return out, stats
 
@@ -274,7 +338,7 @@ def serialize(radars):
                        sort_keys=False) + "\n").encode("utf-8")
 
 
-def write_outputs(radars, out_dir, version, generated_at):
+def write_outputs(radars, out_dir, version, generated_at, sources=None):
     os.makedirs(out_dir, exist_ok=True)
     payload = serialize(radars)
     manifest = {
@@ -282,7 +346,7 @@ def write_outputs(radars, out_dir, version, generated_at):
         "sha256": hashlib.sha256(payload).hexdigest(),
         "generated_at": generated_at,
         "count": len(radars),
-        "sources": [SOURCE],
+        "sources": sources or [SOURCE],
     }
     with open(os.path.join(out_dir, "radars.json"), "wb") as fh:
         fh.write(payload)
@@ -308,7 +372,19 @@ def report(stats, manifest):
              "radares gravados: %d" % stats["count"],
              "bearing estimado: %d | bearing null: %d" % (stats["bearing_estimated"], stats["bearing_null_total"]),
              "motivos dos null: " + json.dumps(stats["bearing_null_reasons"], sort_keys=True),
-             "versao: %s sha256: %s" % (manifest["version"], manifest["sha256"])]
+             ]
+    if "osm_candidates" in stats:
+        lines += ["osm: candidatos %d | descartados perto da ANTT (< %d m): %d | duplicatas (< %d m): %d"
+                  % (stats["osm_candidates"], CROSS_SOURCE_METERS, stats["osm_discarded_near_antt"],
+                     DEDUP_METERS, stats["osm_discarded_duplicates"]),
+                  "osm: descartados (nao e fiscalizacao): %d | (fora do Brasil): %d"
+                  % (stats["osm_discarded_not_enforcement"], stats["osm_discarded_out_of_brazil"]),
+                  "osm: sentido pela via de mao unica: %d | pela tag direction: %d | sem sentido: %d"
+                  % (stats["osm_bearing_from_oneway"], stats["osm_bearing_from_tag"], stats["osm_bearing_null"]),
+                  "osm: limite pela via: %d | sem limite: %d"
+                  % (stats["osm_limit_from_way"], stats["osm_limit_null"]),
+                  "radares por fonte: " + json.dumps(stats["source_counts"], sort_keys=True)]
+    lines += ["versao: %s sha256: %s" % (manifest["version"], manifest["sha256"])]
     return "\n".join(lines)
 
 
@@ -317,6 +393,8 @@ def main(argv=None):
     ap.add_argument("--input", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--version", required=True)
+    ap.add_argument("--osm", default=None,
+                    help="JSON gerado por tools/fetch_osm.py; soma os radares do OpenStreetMap")
     ap.add_argument("--generated-at", default=None,
                     help="ISO UTC (ex.: 2026-12-09T00:00:00Z); padrao: agora")
     args = ap.parse_args(argv)
@@ -325,8 +403,13 @@ def main(argv=None):
     generated_at = args.generated_at or utc_now()
     if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", generated_at):
         ap.error("--generated-at deve ser ISO UTC no formato AAAA-MM-DDTHH:MM:SSZ")
-    radars, stats = build(read_rows(args.input))
-    manifest = write_outputs(radars, args.out_dir, args.version, generated_at)
+    osm_elements = None
+    if args.osm:
+        with open(args.osm, encoding="utf-8") as fh:
+            osm_elements = json.load(fh)["elements"]
+    radars, stats = build(read_rows(args.input), osm_elements)
+    sources = [SOURCE] + ([osm_radars.SOURCE] if osm_elements is not None else [])
+    manifest = write_outputs(radars, args.out_dir, args.version, generated_at, sources)
     print(report(stats, manifest))
     return 0
 
