@@ -127,6 +127,7 @@ class ConvertTest(unittest.TestCase):
             cet.validate_header(["CÓDIGO LOCAL", "LATITUDE"])
 
 
+@unittest.skipUnless(os.path.exists(REAL_CSV), "snapshot da CET-SP ausente (data/ e ignorado pelo git)")
 class RealFileTest(unittest.TestCase):
     def test_given_real_2026_11_csv_when_convert_then_active_locations_with_unique_ids(self):
         with open(REAL_CSV, encoding="utf-8-sig", newline="") as fh:
@@ -172,6 +173,7 @@ class FetchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetch_cetsp.validate(buffer.getvalue().encode("utf-8"))
 
+    @unittest.skipUnless(os.path.exists(REAL_CSV), "snapshot da CET-SP ausente (data/ e ignorado pelo git)")
     def test_given_real_csv_when_validate_then_counts_rows(self):
         with open(REAL_CSV, "rb") as fh:
             self.assertEqual(fetch_cetsp.validate(fh.read()), 2074)

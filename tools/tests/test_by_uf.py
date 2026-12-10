@@ -14,6 +14,9 @@ import test_build_dataset as tbd  # noqa: E402
 import test_municipal as tm  # noqa: E402
 import uf_lookup  # noqa: E402
 
+if not os.path.exists(uf_lookup.DEFAULT_PATH):
+    # A malha nao e versionada: baixe com tools/fetch_ibge.py (o workflow faz isso antes dos testes).
+    raise unittest.SkipTest("malha do IBGE ausente: rode tools/fetch_ibge.py")
 LOOKUP = uf_lookup.UfLookup.load()
 OLD_APP_FIELDS = ("id", "lat", "lon", "type", "direction", "bearing", "limit_light", "limit_heavy",
                   "source", "highway", "km")
@@ -188,6 +191,11 @@ class OutputFilesTest(unittest.TestCase):
         out, manifest = self.write(radars)
         self.assertEqual((manifest["ufs"], manifest["unassigned_uf"], manifest["count"]), ({}, 1, 1))
 
+    @unittest.skipUnless(all(os.path.exists(p) for p in (
+        tbd.REAL_CSV, tm.PBH_CSV, tm.RECIFE_CSV, tm.EPTC_DBF,
+        os.path.join(os.path.dirname(tbd.REAL_CSV), "dersp-radares-2026-08.xlsx"),
+        os.path.join(os.path.dirname(tbd.REAL_CSV), "cetsp-locais-fiscalizados-2026-11.csv"))),
+        "snapshots das fontes ausentes (data/ e ignorado pelo git)")
     def test_given_cli_with_all_sources_when_run_twice_then_outputs_identical(self):
         data = os.path.join(os.path.dirname(os.path.dirname(HERE)), "data")
         args = ["--input", os.path.join(data, "antt-radares-2026-10.csv"),

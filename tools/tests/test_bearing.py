@@ -126,6 +126,7 @@ class BearingTest(unittest.TestCase):
         for r in radars:
             self.assertEqual(r["id"], bd.make_id(r))
 
+    @unittest.skipUnless(os.path.exists(REAL_CSV), "snapshot da ANTT ausente (data/ e ignorado pelo git)")
     def test_real_csv_majority_of_directional_radars_get_bearing(self):
         radars, st = bd.build(bd.read_rows(REAL_CSV))
         directional = [r for r in radars if r["direction"] != "both"]

@@ -7,7 +7,7 @@ Consulta de 10/12/2026. Só entra na base fonte aberta com licença clara, coord
 ### CET-SP — Fiscalização Eletrônica, Locais Fiscalizados (`cetsp`)
 - Portal: https://dados.prefeitura.sp.gov.br/dataset/fiscalizacao-eletronica-do-transito (API CKAN `package_show?id=fiscalizacao-eletronica-do-transito`).
 - Licença: Creative Commons Atribuição (`cc-by`, campo `license_id` da API). Atualização semestral; conjunto modificado em 26/11/2026.
-- Recurso usado: `fiscalizacao-eletronica-locais-fiscalizados-2026-11.csv` (modificado em 23/11/2026), guardado em `data/cetsp-locais-fiscalizados-2026-11.csv`, SHA-256 `ef8fd6253575ede6d1b2587079b24ca28d03a4f9c5daf39d99307f85dec8e32a` (também em `data/*.sha256`).
+- Recurso usado: `fiscalizacao-eletronica-locais-fiscalizados-2026-11.csv` (modificado em 23/11/2026), baixado para `data/cetsp-locais-fiscalizados-2026-11.csv`, SHA-256 `ef8fd6253575ede6d1b2587079b24ca28d03a4f9c5daf39d99307f85dec8e32a` (também em `data/*.sha256`, gerado ao baixar; `data/` não é versionado, a fonte é baixada de novo a cada execução).
 - Coordenadas: sim (`LATITUDE`, `LONGITUDE`). 2.074 linhas, 879 ativas (`DESATIVAÇÃO` vazia), todas de equipamento fixo. Limite em `VELOCIDADE`.
 - Limitações: sem sentido estruturado (só `(BAIRRO/CENTRO)` no texto, sem ponto cardeal); uma linha pode reunir vários códigos (`5134/5452`); não lista fiscalização móvel; só a capital.
 - Premissa [não confirmado]: em `90/60 km/h` e `60/50/50 km/h` o dicionário de dados da CET não diz a ordem; assumimos leve = maior valor e pesado = menor (bate com a Marginal, 90 km/h para carros e 60 km/h para caminhões). `REDUTOR` não é descrito no dicionário e não é usado.
@@ -16,7 +16,7 @@ Consulta de 10/12/2026. Só entra na base fonte aberta com licença clara, coord
 ### DER-SP — Radar (`dersp`)
 - Portal: https://dadosabertos.sp.gov.br/dataset/radar (API CKAN `package_show?id=radar`), "Localização e informações relacionadas a radares instalados nas rodovias administradas pelo DER-SP".
 - Licença: CC BY 4.0 (`CC-BY-4.0` na API). Conjunto atualizado em 13/08/2026 (planilha modificada em 05/08/2026).
-- Arquivo: https://dersp.der.sp.gov.br/WebSite/Arquivos/DadosAbertos/AtivosRodoviarios/Radar/radares.xlsx, guardado em `data/dersp-radares-2026-08.xlsx`, SHA-256 `fdb44f57d11227dbc2355a44900171d728e6b5e9d6f35d17b1290cf83f177874`.
+- Arquivo: https://dersp.der.sp.gov.br/WebSite/Arquivos/DadosAbertos/AtivosRodoviarios/Radar/radares.xlsx, baixado para `data/dersp-radares-2026-08.xlsx`, SHA-256 `fdb44f57d11227dbc2355a44900171d728e6b5e9d6f35d17b1290cf83f177874`.
 - Coordenadas: sim (`Coordenadas`, "lat, lon"). 1.291 linhas, 115 vazias, 1.176 radares, nenhum cancelado; 3 com longitude sem sinal ou truncada (descartadas, não corrigidas). Inclui rodovias de concessões estaduais (`Operadora`: Eixo SP, Via Paulista, EcoNoroeste, Entrevias, lotes do edital 145/2023 etc.).
 - Traz rodovia, km, município, faixas por ponto cardeal e equipamento. Não traz limite de velocidade.
 - [não confirmado] A legenda de `Tipo` (CEV, CEC, REV, REC) não é publicada nem na página do conjunto nem na da consulta; mapeamos `C*` -> `fixed` e `R*` -> `speed_bump`, como a ANTT trata "Redutor".
@@ -25,24 +25,24 @@ Consulta de 10/12/2026. Só entra na base fonte aberta com licença clara, coord
 
 ### BHTrans — Fiscalização Eletrônica, Belo Horizonte (`pbh`)
 - Portal: https://dados.pbh.gov.br/dataset/fiscalizacao-eletronica (API CKAN `https://ckan.pbh.gov.br/api/3/action/package_show?id=fiscalizacao-eletronica`). Licença: Creative Commons Atribuição (`cc-by`). Periodicidade mensal declarada; 54 recursos CSV (um por mês, 2022-06 a 2026-11).
-- Recurso usado: `20261103_fiscalizacao_eletronica.csv` (modificado em 15/11/2026), guardado em `data/pbh-fiscalizacao-eletronica-2026-11.csv`. O servidor responde 403 ao User-Agent padrão do curl; com um User-Agent identificado responde 200.
+- Recurso usado: `20261103_fiscalizacao_eletronica.csv` (modificado em 15/11/2026), baixado para `data/pbh-fiscalizacao-eletronica-2026-11.csv`. O servidor responde 403 ao User-Agent padrão do curl; com um User-Agent identificado responde 200.
 - 473 linhas: 214 controladores eletrônicos de velocidade, 208 detectores de avanço de semáforo, 28 de conversão/retorno proibido e 23 de invasão de faixa exclusiva (MOVE). Entram os 422 de velocidade e semáforo; 126 são descartados como duplicata a menos de 10 m (várias faixas no mesmo ponto), restando 296 radares.
 - Coordenadas em `POINT (x y)`, metros, SIRGAS 2000 / UTM 23S (EPSG:31983, dito na página do conjunto); reprojetadas em `tools/projection.py`. Os 422 pontos caem dentro de Belo Horizonte (teste com o arquivo real). SIRGAS 2000 tratado como WGS84 (diferença menor que 1 m).
 - Limitações: sem sentido em azimute (texto com par de vias/bairros), sem situação nem data de instalação, um valor de limite claramente errado (260, vira nulo).
 
 ### CTTU — Equipamentos de Monitoramento e Fiscalização de Trânsito, Recife (`recife`)
 - Portal: https://dados.recife.pe.gov.br/dataset/equipamentos-de-monitoramento-e-fiscalizacao-de-transito. Licença: ODbL (`odc-odbl`). Criado em 27/02/2026, modificado em 02/03/2026; frequência anual.
-- Recurso: "Lista de Equipamentos de fiscalização de trânsito" (CSV, `;`), guardado em `data/recife-equipamentos-fiscalizacao-2026-03.csv`. O link do arquivo redireciona para um armazenamento com URL assinada de 1 hora; o da API CKAN é estável.
+- Recurso: "Lista de Equipamentos de fiscalização de trânsito" (CSV, `;`), baixado para `data/recife-equipamentos-fiscalizacao-2026-03.csv`. O link do arquivo redireciona para um armazenamento com URL assinada de 1 hora; o da API CKAN é estável.
 - 87 linhas, todas `FIXO` com velocidade (40 a 60 km/h), `latitude`/`longitude` em graus; 79 radares depois de remover 8 duplicatas a menos de 10 m. O CSV tem acentos corrompidos na origem (não afeta o que usamos).
 - Premissa [não confirmado]: datum não declarado, tratado como WGS84. O dicionário cita `MÓVEL`, que o CSV não traz. Há um segundo CSV ("Monitoramento CTTU", 51 linhas, sem tipo nem limite) que não foi usado.
 
 ### EPTC — Localização de Equipamentos de Fiscalização, Porto Alegre (`eptc`)
 - Página: https://prefeitura.poa.br/eptc/projetos/observamob (ObservaMOB). Termo de uso na própria página: "Os dados são abertos, de uso livre, é permitida a reprodução, distribuição e adaptação, desde que citada a fonte: Empresa Pública de Transporte e Circulação – EPTC". **Não há licença nomeada** (CC etc.): o termo é a base de uso; ver `docs/LICENCAS.md`.
-- Arquivo: compartilhamento público https://drive.procempa.com.br/s/eNwpddbxXW7fN6B/download (zip com `Dados espaciais/_MEV_20261204.zip`, shapefile; atualizado em 04/12/2026). Usamos só o `.dbf` (atributos `LATITUD`/`LONGITU` em texto decimal), guardado em `data/eptc-equipamentos-fiscalizacao-2026-12.dbf`. O link do compartilhamento pode mudar: o `fetch_eptc.py` falha em vez de gravar lixo.
+- Arquivo: compartilhamento público https://drive.procempa.com.br/s/eNwpddbxXW7fN6B/download (zip com `Dados espaciais/_MEV_20261204.zip`, shapefile; atualizado em 04/12/2026). Usamos só o `.dbf` (atributos `LATITUD`/`LONGITU` em texto decimal), baixado para `data/eptc-equipamentos-fiscalizacao-2026-12.dbf`. O link do compartilhamento pode mudar: o `fetch_eptc.py` falha em vez de gravar lixo.
 - 154 linhas, todas "Ativo": 53 medidores portáteis (ponto de radar móvel, descartados), 46 pardais, 40 lombadas eletrônicas e 15 dispositivos de avanço de sinal (DAS). 101 radares gravados, 100 depois da duplicata.
 
 ### Malha de UF do IBGE (apoio, não é fonte de radar)
-- API de malhas do IBGE, UFs, qualidade intermediária (https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?intrarregiao=UF&qualidade=intermediaria&formato=application/vnd.geo+json), guardada em `data/ibge-malha-uf.geojson`. Serve só para achar a UF de um radar quando a fonte não a diz (OSM). Malha simplificada: divisas com erro de alguns quilômetros. Licença da malha [não confirmado].
+- API de malhas do IBGE, UFs, qualidade intermediária (https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?intrarregiao=UF&qualidade=intermediaria&formato=application/vnd.geo+json), baixada para `data/ibge-malha-uf.geojson`. Serve só para achar a UF de um radar quando a fonte não a diz (OSM). Malha simplificada: divisas com erro de alguns quilômetros. Licença da malha [não confirmado].
 
 ### OpenStreetMap (`osm`, já existente)
 Snapshot `osm-br.json` com `timestamp_osm_base` 2026-12-10T06:01:35Z (Overpass por estado, coleta própria). Consulta nova à Overpass para as Marginais, em 10/12/2026, falhou (HTTP 502 no servidor principal e resposta HTML de erro no espelho); por isso as contagens das Marginais usam o snapshot do dia. Licença ODbL 1.0.

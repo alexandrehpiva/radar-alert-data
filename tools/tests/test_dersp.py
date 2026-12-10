@@ -110,6 +110,7 @@ class ConvertTest(unittest.TestCase):
                           st["dersp_discarded_out_of_brazil"]), (1, 1, 1, 1, 1))
 
 
+@unittest.skipUnless(os.path.exists(REAL_XLSX), "snapshot do DER-SP ausente (data/ e ignorado pelo git)")
 class RealFileTest(unittest.TestCase):
     def test_given_real_2026_08_xlsx_when_convert_then_1173_radars_unique_ids_no_limit(self):
         rows = der.read_xlsx(REAL_XLSX)
@@ -133,6 +134,7 @@ class FetchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetch_dersp.pick_xlsx({"success": True, "result": {"resources": [{"format": "LINK"}]}})
 
+    @unittest.skipUnless(os.path.exists(REAL_XLSX), "snapshot do DER-SP ausente (data/ e ignorado pelo git)")
     def test_given_real_xlsx_when_validate_then_counts_radars(self):
         self.assertEqual(fetch_dersp.validate(REAL_XLSX), 1176)
 

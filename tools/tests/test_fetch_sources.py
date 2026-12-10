@@ -7,6 +7,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import fetch_eptc  # noqa: E402
+import fetch_ibge  # noqa: E402
 import fetch_osm  # noqa: E402
 import fetch_pbh  # noqa: E402
 import fetch_recife  # noqa: E402
@@ -101,3 +102,27 @@ class OsmUfTagTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IbgeValidateTest(unittest.TestCase):
+    @staticmethod
+    def mesh(codes, geometry="Polygon"):
+        import json
+        import uf_lookup
+        codes = codes if codes is not None else list(uf_lookup.UF_BY_CODE)
+        return json.dumps({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"codarea": c}, "geometry": {"type": geometry, "coordinates": []}}
+            for c in codes]}).encode()
+
+    def test_given_all_27_ufs_when_validate_then_counts(self):
+        self.assertEqual(fetch_ibge.validate(self.mesh(None)), 27)
+
+    def test_given_missing_uf_or_unknown_code_or_bad_geometry_when_validate_then_error(self):
+        import uf_lookup
+        codes = list(uf_lookup.UF_BY_CODE)
+        with self.assertRaises(ValueError):
+            fetch_ibge.validate(self.mesh(codes[:-1]))
+        with self.assertRaises(ValueError):
+            fetch_ibge.validate(self.mesh(codes + ["99"]))
+        with self.assertRaises(ValueError):
+            fetch_ibge.validate(self.mesh(codes, geometry="Point"))

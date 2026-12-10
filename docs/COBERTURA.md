@@ -2,7 +2,7 @@
 
 Objetivo: motorista em qualquer lugar do Brasil, uso pessoal; base de radares e de limites por UF, com atualização automática barata e fonte e validade por registro. Nada aqui é específico de uma cidade: a UF e a região são parâmetro dos geradores.
 
-Dados medidos em 10/12/2026. Radares: base `2026.12.11` gerada de ANTT (CSV 2026-10), DER-SP (2026-08), CET-SP (2026-11), BHTrans (2026-11), Recife (2026-03), EPTC (2026-12) e OpenStreetMap (snapshot Overpass de 10/12/2026 06:01 UTC, UF pela malha do IBGE). Vias: extratos do Geofabrik (norte, nordeste, centro-oeste e sul de 10/12; sudeste de 09/12). Os números vêm de `tools/coverage_report.py` e `tools/osm_coverage.py` (saída em `data/cobertura-osm-2026-12-10.json`).
+Dados medidos em 10/12/2026. Radares: base `2026.12.11` gerada de ANTT (CSV 2026-10), DER-SP (2026-08), CET-SP (2026-11), BHTrans (2026-11), Recife (2026-03), EPTC (2026-12) e OpenStreetMap (snapshot Overpass de 10/12/2026 06:01 UTC, UF pela malha do IBGE). Vias: extratos do Geofabrik (norte, nordeste, centro-oeste e sul de 10/12; sudeste de 09/12). Os números vêm de `tools/coverage_report.py` e `tools/osm_coverage.py` (saída em `data/cobertura-osm-2026-12-10.json`, local e não versionada).
 
 ## 1. Radares por fonte e UF (base publicada, depois de remover duplicatas)
 

@@ -29,6 +29,7 @@ class SyntheticTest(unittest.TestCase):
         self.assertIsNone(self.lookup.uf_of(-10, -40))
 
 
+@unittest.skipUnless(os.path.exists(uf_lookup.DEFAULT_PATH), "malha do IBGE ausente: rode tools/fetch_ibge.py")
 class RealMeshTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

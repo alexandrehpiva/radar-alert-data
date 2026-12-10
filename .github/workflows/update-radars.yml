@@ -31,6 +31,10 @@ jobs:
             echo "A versão $VERSION já foi publicada hoje; nada a fazer."
           fi
 
+      - name: Baixar a malha estadual do IBGE (UF de radar sem UF na fonte)
+        if: env.SAME_DAY != 'true'
+        run: python3 -I tools/fetch_ibge.py --out data/ibge-malha-uf.geojson
+
       - name: Testes
         if: env.SAME_DAY != 'true'
         run: python3 -I -m unittest discover -s tools/tests

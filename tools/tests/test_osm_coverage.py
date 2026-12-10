@@ -6,6 +6,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import osm_coverage as cov  # noqa: E402
 import uf_lookup  # noqa: E402
 
+if not os.path.exists(uf_lookup.DEFAULT_PATH):
+    # A malha nao e versionada: baixe com tools/fetch_ibge.py (o workflow faz isso antes dos testes).
+    raise unittest.SkipTest("malha do IBGE ausente: rode tools/fetch_ibge.py")
 LOOKUP = uf_lookup.UfLookup.load()
 
 
