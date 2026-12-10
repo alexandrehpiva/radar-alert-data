@@ -33,8 +33,10 @@ python3 -I tools/fetch_antt.py --out antt.csv
 python3 -I tools/fetch_dersp.py --out dersp.xlsx
 python3 -I tools/fetch_cetsp.py --out cetsp.csv
 python3 -I tools/fetch_osm.py --out osm.json
-python3 -I tools/build_dataset.py --input antt.csv --dersp dersp.xlsx --cetsp cetsp.csv --osm osm.json --out-dir out --version 2026.12.09
+python3 -I tools/build_dataset.py --input antt.csv --dersp dersp.xlsx --cetsp cetsp.csv --osm osm.json --out-dir out --version 2026.12.10
 ```
+
+**Convenção da versão (`--version`):** `ano.mês.dia`, sem zero à esquerda (`2026.12.10`; para o dia 9, `2026.12.9`, nunca `2026.12.09`). O aplicativo compara a versão por partes numéricas e só troca a base quando a nova é maior que a atual; um zero à esquerda não muda o valor, mas misturar formatos ou datar de trás para frente faz uma base antiga vencer a nova.
 
 `data/` guarda instantâneos usados como material dos testes, com checksum e origem em `*.sha256`: ANTT (2026-10), CET-SP (2026-11) e DER-SP (2026-08). Detalhes das fontes avaliadas e rejeitadas em [`docs/FONTES.md`](docs/FONTES.md); licenças em [`docs/LICENCAS.md`](docs/LICENCAS.md).
 
