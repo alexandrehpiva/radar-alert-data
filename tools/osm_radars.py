@@ -224,5 +224,7 @@ def new_stats():
     return {k: 0 for k in (
         "osm_discarded_not_enforcement", "osm_discarded_out_of_brazil",
         "osm_discarded_duplicates", "osm_discarded_near_antt",
+        "osm_discarded_near_dersp", "osm_discarded_near_cetsp",
+        "osm_enriched_limit", "osm_enriched_highway", "osm_enriched_bearing",
         "osm_bearing_from_oneway", "osm_bearing_from_tag", "osm_bearing_null",
         "osm_limit_from_way", "osm_limit_null")}

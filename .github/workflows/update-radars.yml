@@ -26,6 +26,12 @@ jobs:
       - name: Baixar o CSV mais recente da ANTT
         run: python3 -I tools/fetch_antt.py --out antt.csv
 
+      - name: Baixar a lista de radares do DER-SP (rodovias estaduais)
+        run: python3 -I tools/fetch_dersp.py --out dersp.xlsx
+
+      - name: Baixar a lista de radares da CET-SP (capital paulista)
+        run: python3 -I tools/fetch_cetsp.py --out cetsp.csv
+
       - name: Baixar os radares do OpenStreetMap
         run: python3 -I tools/fetch_osm.py --out osm.json
 
@@ -34,7 +40,7 @@ jobs:
           VERSION="$(date -u +%Y.%m.%d)"
           if gh release view "v$VERSION" >/dev/null 2>&1; then VERSION="$VERSION.$GITHUB_RUN_NUMBER"; fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          python3 -I tools/build_dataset.py --input antt.csv --osm osm.json --out-dir out --version "$VERSION"
+          python3 -I tools/build_dataset.py --input antt.csv --dersp dersp.xlsx --cetsp cetsp.csv --osm osm.json --out-dir out --version "$VERSION"
 
       - name: Baixar o manifesto da última publicação
         run: curl -fsSL -o previous.json "https://github.com/${{ github.repository }}/releases/latest/download/manifest.json" || rm -f previous.json
@@ -51,4 +57,4 @@ jobs:
         run: |
           gh release create "v$VERSION" out/radars.json out/manifest.json \
             --title "Base de radares $VERSION" \
-            --notes "Base gerada a partir de Dados dos Radares (ANTT, licença CC BY) e do OpenStreetMap (© colaboradores do OpenStreetMap, licença ODbL 1.0). Radares: $(python3 -I -c "import json;print(json.load(open('out/manifest.json'))['count'])")."
+            --notes "Base gerada a partir de Dados dos Radares (ANTT, licença CC BY), Radar (DER-SP, CC BY 4.0), Fiscalização Eletrônica - Locais Fiscalizados (CET-SP, Prefeitura de São Paulo, CC BY) e do OpenStreetMap (© colaboradores do OpenStreetMap, licença ODbL 1.0). Radares: $(python3 -I -c "import json;print(json.load(open('out/manifest.json'))['count'])")."

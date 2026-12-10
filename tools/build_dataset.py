@@ -3,8 +3,10 @@
 
 Le o CSV "Dados dos Radares" da ANTT (ISO-8859-1, ';', decimal com virgula) e
 gera radars.json + manifest.json de forma deterministica. Somente stdlib.
-Opcionalmente soma os radares do OpenStreetMap (tools/fetch_osm.py) com --osm JSON.
-Uso: python3 -I tools/build_dataset.py --input CSV --out-dir DIR --version X.Y.Z [--osm osm.json]
+Opcionalmente soma os radares do DER-SP (--dersp XLSX), da CET-SP (--cetsp CSV) e do
+OpenStreetMap (--osm JSON, de tools/fetch_osm.py). Prioridade: ANTT > DER-SP > CET-SP > OSM.
+Uso: python3 -I tools/build_dataset.py --input CSV --out-dir DIR --version X.Y.Z
+     [--dersp radares.xlsx] [--cetsp locais.csv] [--osm osm.json]
 """
 import argparse
 import csv
@@ -18,12 +20,25 @@ import unicodedata
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cetsp_radars  # noqa: E402
+import dersp_radars  # noqa: E402
 import osm_radars  # noqa: E402
 
 ENCODING = "iso-8859-1"
 DEDUP_METERS = 30.0
 # Radar do OSM a menos de 40 m de um da ANTT (e sem sentido contrario conhecido) e o mesmo ponto.
 CROSS_SOURCE_METERS = 40.0
+# Fontes oficiais somadas a ANTT (DER-SP e CET-SP). Prioridade na ordem: ANTT > DER-SP > CET-SP.
+OFFICIAL_SOURCES = ("antt", "dersp", "cetsp")
+# Oficial a menos disto de outro oficial de maior prioridade e o mesmo ponto (a de maior prioridade vence).
+OFFICIAL_CROSS_METERS = 40.0
+# Duplicata dentro da mesma fonte oficial (o sentido da CET-SP/DER-SP e desconhecido, entao sem filtro de pista).
+OFFICIAL_SAME_SOURCE_METERS = 10.0
+# Raio em que o radar do OSM e o mesmo ponto de um oficial, por fonte. A CET-SP tem coordenada de
+# uma pista so e avenidas largas, por isso raio menor (perder um radar custa mais que avisar duas vezes).
+OSM_MATCH_METERS = {"antt": 40.0, "dersp": 40.0, "cetsp": 25.0}
+# Oficial de um unico sentido: raio menor (a outra pista pode ter radar proprio) e so ele herda o sentido do OSM.
+SINGLE_DIRECTION_MATCH_METERS = 20.0
 OPPOSITE_DEG = 90.0
 # Caixa delimitadora do Brasil (inclui ilhas oceanicas proximas ao continente).
 BRAZIL_LAT = (-33.75, 5.28)
@@ -244,21 +259,78 @@ def _opposite(a, b):
     return osm_radars.angle_diff(a["bearing"], b["bearing"]) > OPPOSITE_DEG
 
 
+def merge_official(base, incoming, source, stats):
+    """Soma radares de uma fonte oficial (dersp, cetsp) a `base`; a fonte ja presente vence.
+
+    Descarta o que cai a menos de OFFICIAL_CROSS_METERS de um radar de outra fonte oficial e a menos
+    de OFFICIAL_SAME_SOURCE_METERS de outro da mesma fonte.
+    """
+    index = PointIndex()
+    for r in base:
+        index.add(r)
+    kept = []
+    for r in sorted(incoming, key=lambda r: r["id"]):
+        near = [(k, haversine_m(r["lat"], r["lon"], k["lat"], k["lon"]))
+                for k in index.near(r["lat"], r["lon"])]
+        if any(k["source"] != source and d < OFFICIAL_CROSS_METERS for k, d in near):
+            stats[source + "_discarded_near_official"] += 1
+            continue
+        if any(k["source"] == source and d < OFFICIAL_SAME_SOURCE_METERS for k, d in near):
+            stats[source + "_discarded_duplicates"] += 1
+            continue
+        index.add(r)
+        kept.append(r)
+    kept.sort(key=lambda r: (r["lat"], r["lon"], r["id"]))
+    return base + kept
+
+
+def _osm_match_meters(official):
+    if official.get("_single"):
+        return SINGLE_DIRECTION_MATCH_METERS
+    return OSM_MATCH_METERS.get(official["source"], CROSS_SOURCE_METERS)
+
+
+def _enrich_from_osm(official, osm_radar, distance, stats):
+    """Completa o oficial com o que o OSM tem e ele nao (nunca sobrescreve): limite, rodovia e,
+    so para oficial de um unico sentido a ate 20 m, o sentido."""
+    if official["source"] == "antt":
+        return
+    if official["limit_light"] is None and osm_radar["limit_light"] is not None:
+        official["limit_light"] = osm_radar["limit_light"]
+        if official["limit_heavy"] is None:
+            official["limit_heavy"] = osm_radar["limit_heavy"]
+        stats["osm_enriched_limit"] += 1
+    if official["highway"] is None and osm_radar["highway"] is not None:
+        official["highway"] = osm_radar["highway"]
+        stats["osm_enriched_highway"] += 1
+    if (official["bearing"] is None and osm_radar["bearing"] is not None
+            and official.get("_single") and distance <= SINGLE_DIRECTION_MATCH_METERS):
+        official["bearing"] = osm_radar["bearing"]
+        stats["osm_enriched_bearing"] += 1
+
+
 def merge_osm(antt, osm, stats):
-    """Soma radares do OSM aos da ANTT. A ANTT sempre vence; pistas opostas nao sao duplicata."""
+    """Soma radares do OSM aos oficiais (ANTT, DER-SP, CET-SP). O oficial sempre vence e pode ser
+    completado pelo OSM (`_enrich_from_osm`); pistas opostas conhecidas nao sao duplicata."""
     index = PointIndex()
     for r in antt:
         index.add(r)
     kept = []
     # Quem tem sentido conhecido entra primeiro e vence a duplicata sem sentido.
     for r in sorted(osm, key=lambda r: (r["bearing"] is None, r["id"])):
-        near = [k for k in index.near(r["lat"], r["lon"])
-                if not _opposite(r, k)
-                and haversine_m(r["lat"], r["lon"], k["lat"], k["lon"]) < CROSS_SOURCE_METERS]
-        if any(k["source"] == "antt" for k in near):
-            stats["osm_discarded_near_antt"] += 1
+        near = []
+        for k in index.near(r["lat"], r["lon"]):
+            d = haversine_m(r["lat"], r["lon"], k["lat"], k["lon"])
+            limit = _osm_match_meters(k) if k["source"] in OFFICIAL_SOURCES else CROSS_SOURCE_METERS
+            if not _opposite(r, k) and d < limit:
+                near.append((k, d))
+        official = [(k, d) for k, d in near if k["source"] in OFFICIAL_SOURCES]
+        if official:
+            k, d = min(official, key=lambda kd: kd[1])
+            _enrich_from_osm(k, r, d, stats)
+            stats["osm_discarded_near_" + k["source"]] += 1
             continue
-        if any(haversine_m(r["lat"], r["lon"], k["lat"], k["lon"]) < DEDUP_METERS for k in near):
+        if any(d < DEDUP_METERS for _, d in near):
             stats["osm_discarded_duplicates"] += 1
             continue
         index.add(r)
@@ -267,7 +339,7 @@ def merge_osm(antt, osm, stats):
     return antt + kept
 
 
-def build(rows, osm_elements=None):
+def build(rows, osm_elements=None, cetsp_rows=None, dersp_rows=None):
     """Retorna (radars, stats). Nada e descartado sem ser contado."""
     stats = {"total_rows": len(rows), "discarded_inactive": 0,
              "discarded_invalid_coordinates": 0, "discarded_out_of_brazil": 0,
@@ -318,11 +390,21 @@ def build(rows, osm_elements=None):
         item = {"id": make_id(r)}
         item.update({k: v for k, v in r.items() if not k.startswith("_")})
         out.append(item)
+    if dersp_rows is not None:
+        stats.update(dersp_radars.new_stats())
+        found = dersp_radars.convert(dersp_rows, in_brazil, stats)
+        out = merge_official(out, found, "dersp", stats)
+    if cetsp_rows is not None:
+        stats.update(cetsp_radars.new_stats())
+        found = cetsp_radars.convert(cetsp_rows, in_brazil, stats)
+        out = merge_official(out, found, "cetsp", stats)
     if osm_elements is not None:
         stats.update(osm_radars.new_stats())
         found = osm_radars.convert(osm_elements, in_brazil, stats)
         stats["osm_candidates"] = len(found)
         out = merge_osm(out, found, stats)
+    for r in out:
+        r.pop("_single", None)
     ids = [r["id"] for r in out]
     if len(ids) != len(set(ids)):
         raise ValueError("colisao de id estavel entre radares distintos")
@@ -373,10 +455,32 @@ def report(stats, manifest):
              "bearing estimado: %d | bearing null: %d" % (stats["bearing_estimated"], stats["bearing_null_total"]),
              "motivos dos null: " + json.dumps(stats["bearing_null_reasons"], sort_keys=True),
              ]
+    if "dersp_rows" in stats:
+        lines += ["dersp: linhas %d | vazias %d | canceladas %d | tipo desconhecido %d | sem coordenada %d | fora do Brasil %d"
+                  % (stats["dersp_rows"], stats["dersp_discarded_empty"], stats["dersp_discarded_cancelled"],
+                     stats["dersp_discarded_unknown_type"], stats["dersp_discarded_invalid_coordinates"],
+                     stats["dersp_discarded_out_of_brazil"]),
+                  "dersp: descartados perto da ANTT (< %d m): %d | duplicatas (< %d m): %d | um sentido so: %d"
+                  % (OFFICIAL_CROSS_METERS, stats["dersp_discarded_near_official"],
+                     OFFICIAL_SAME_SOURCE_METERS, stats["dersp_discarded_duplicates"],
+                     stats["dersp_single_direction"])]
+    if "cetsp_rows" in stats:
+        lines += ["cetsp: linhas %d | inativas %d | sem velocidade nem sinal %d | sem coordenada %d | fora do Brasil %d"
+                  % (stats["cetsp_rows"], stats["cetsp_discarded_inactive"],
+                     stats["cetsp_discarded_not_speed_or_light"], stats["cetsp_discarded_invalid_coordinates"],
+                     stats["cetsp_discarded_out_of_brazil"]),
+                  "cetsp: descartados perto de ANTT/DER-SP (< %d m): %d | duplicatas (< %d m): %d | "
+                  "um sentido so: %d | sem limite: %d"
+                  % (OFFICIAL_CROSS_METERS, stats["cetsp_discarded_near_official"],
+                     OFFICIAL_SAME_SOURCE_METERS, stats["cetsp_discarded_duplicates"],
+                     stats["cetsp_single_direction"], stats["cetsp_limit_null"])]
     if "osm_candidates" in stats:
         lines += ["osm: candidatos %d | descartados perto da ANTT (< %d m): %d | duplicatas (< %d m): %d"
                   % (stats["osm_candidates"], CROSS_SOURCE_METERS, stats["osm_discarded_near_antt"],
                      DEDUP_METERS, stats["osm_discarded_duplicates"]),
+                  "osm: descartados perto de DER-SP: %d | perto de CET-SP (< %d m): %d | oficiais completados: limite %d, rodovia %d, sentido %d"
+                  % (stats["osm_discarded_near_dersp"], OSM_MATCH_METERS["cetsp"], stats["osm_discarded_near_cetsp"],
+                     stats["osm_enriched_limit"], stats["osm_enriched_highway"], stats["osm_enriched_bearing"]),
                   "osm: descartados (nao e fiscalizacao): %d | (fora do Brasil): %d"
                   % (stats["osm_discarded_not_enforcement"], stats["osm_discarded_out_of_brazil"]),
                   "osm: sentido pela via de mao unica: %d | pela tag direction: %d | sem sentido: %d"
@@ -395,6 +499,10 @@ def main(argv=None):
     ap.add_argument("--version", required=True)
     ap.add_argument("--osm", default=None,
                     help="JSON gerado por tools/fetch_osm.py; soma os radares do OpenStreetMap")
+    ap.add_argument("--cetsp", default=None,
+                    help="CSV 'Locais Fiscalizados' da CET-SP (UTF-8, ','); soma os radares da capital paulista")
+    ap.add_argument("--dersp", default=None,
+                    help="planilha .xlsx 'Radar' do DER-SP; soma os radares das rodovias estaduais")
     ap.add_argument("--generated-at", default=None,
                     help="ISO UTC (ex.: 2026-12-09T00:00:00Z); padrao: agora")
     args = ap.parse_args(argv)
@@ -407,8 +515,18 @@ def main(argv=None):
     if args.osm:
         with open(args.osm, encoding="utf-8") as fh:
             osm_elements = json.load(fh)["elements"]
-    radars, stats = build(read_rows(args.input), osm_elements)
-    sources = [SOURCE] + ([osm_radars.SOURCE] if osm_elements is not None else [])
+    cetsp_rows = dersp_rows = None
+    if args.cetsp:
+        with open(args.cetsp, encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            cetsp_radars.validate_header(reader.fieldnames)
+            cetsp_rows = list(reader)
+    if args.dersp:
+        dersp_rows = dersp_radars.read_xlsx(args.dersp)
+    radars, stats = build(read_rows(args.input), osm_elements, cetsp_rows, dersp_rows)
+    sources = [SOURCE] + ([dersp_radars.SOURCE] if dersp_rows is not None else []) \
+        + ([cetsp_radars.SOURCE] if cetsp_rows is not None else []) \
+        + ([osm_radars.SOURCE] if osm_elements is not None else [])
     manifest = write_outputs(radars, args.out_dir, args.version, generated_at, sources)
     print(report(stats, manifest))
     return 0
